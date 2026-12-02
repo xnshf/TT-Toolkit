@@ -226,4 +226,113 @@ describe('prompt viewer page prediction', () => {
         expect(target.querySelector('.prompt-toolbar')).toBeNull();
         dispose();
     });
+
+    it('omits the toolbar and duplicate status text when no prompt snapshot exists yet', () => {
+        const viewRuntime = runtime();
+        viewRuntime.state.snapshot = null;
+        viewRuntime.state.status = '尚未捕获正文轮次。';
+        const { target, dispose } = mount(viewRuntime);
+        expect(target.querySelector('.prompt-toolbar')).toBeNull();
+        expect(target.querySelector('.prompt-status')).toBeNull();
+        expect(target.querySelector('.callout')?.textContent).toContain('尚未捕获正文轮次；在宿主中发送一条消息后再查看。');
+
+        [...target.querySelectorAll('.feature-tabs button')].find(button => button.textContent === '预测')?.click();
+        expect(target.querySelector('.prompt-toolbar')).toBeNull();
+        expect(target.querySelector('.prompt-prediction-input')).not.toBeNull();
+        dispose();
+    });
+
+    it('preserves prediction focus, caret, scroll and world panel disclosure across background updates', () => {
+        const wrapper = document.createElement('div');
+        const target = document.createElement('div');
+        wrapper.append(target);
+        document.body.append(wrapper);
+        const viewRuntime = runtime();
+        viewRuntime.state.prediction = buildSnapshot('prediction');
+        const dispose = mountPromptViewerPage(target, {
+            enabled: true,
+            runtime: viewRuntime,
+            exportFile: vi.fn(),
+            setEnabled: vi.fn(async () => undefined),
+        });
+
+        [...target.querySelectorAll('.feature-tabs button')].find(button => button.textContent === '预测')?.click();
+        const worldPanel = target.querySelector('.prompt-world-panel');
+        worldPanel.open = true;
+        const results = target.querySelector('.prompt-results');
+        results.scrollTop = 120;
+        wrapper.scrollTop = 48;
+        const textarea = target.querySelector('.prompt-prediction-input');
+        textarea.value = 'hello world';
+        textarea.dispatchEvent(new Event('input'));
+        textarea.focus();
+        textarea.setSelectionRange(2, 5);
+
+        viewRuntime.state.pendingUpdate = true;
+        viewRuntime.state.status = '后台已捕获新的一轮。';
+        viewRuntime.notify();
+
+        const nextTextarea = target.querySelector('.prompt-prediction-input');
+        expect(document.activeElement).toBe(nextTextarea);
+        expect([nextTextarea.selectionStart, nextTextarea.selectionEnd]).toEqual([2, 5]);
+        expect(target.querySelector('.prompt-results')?.scrollTop).toBe(120);
+        expect(wrapper.scrollTop).toBe(48);
+        expect(target.querySelector('.prompt-world-panel')?.open).toBe(true);
+        dispose();
+        wrapper.remove();
+    });
+
+    it('defers background rerender while IME composition is active in the prediction input', () => {
+        const target = document.createElement('div');
+        document.body.append(target);
+        const viewRuntime = runtime();
+        const dispose = mountPromptViewerPage(target, {
+            enabled: true,
+            runtime: viewRuntime,
+            exportFile: vi.fn(),
+            setEnabled: vi.fn(async () => undefined),
+        });
+
+        [...target.querySelectorAll('.feature-tabs button')].find(button => button.textContent === '预测')?.click();
+        const textarea = target.querySelector('.prompt-prediction-input');
+        textarea.focus();
+        textarea.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+
+        viewRuntime.state.status = '后台更新中';
+        viewRuntime.notify();
+
+        expect(target.querySelector('.prompt-prediction-input')).toBe(textarea);
+        expect(target.textContent).not.toContain('后台更新中');
+
+        textarea.value = '中文输入';
+        textarea.dispatchEvent(new Event('compositionend', { bubbles: true }));
+        textarea.dispatchEvent(new Event('input'));
+
+        expect(target.textContent).toContain('后台更新中');
+        expect(target.querySelector('.prompt-prediction-input')?.value).toBe('中文输入');
+        expect(document.activeElement).toBe(target.querySelector('.prompt-prediction-input'));
+        dispose();
+        target.remove();
+    });
+
+    it('keeps focus on the source filter select after changing the filter', () => {
+        const target = document.createElement('div');
+        document.body.append(target);
+        const viewRuntime = runtime();
+        const dispose = mountPromptViewerPage(target, {
+            enabled: true,
+            runtime: viewRuntime,
+            exportFile: vi.fn(),
+            setEnabled: vi.fn(async () => undefined),
+        });
+
+        const select = target.querySelector('.prompt-source-filter');
+        select.focus();
+        select.value = 'chat-history';
+        select.dispatchEvent(new Event('change'));
+
+        expect(document.activeElement).toBe(target.querySelector('.prompt-source-filter'));
+        dispose();
+        target.remove();
+    });
 });

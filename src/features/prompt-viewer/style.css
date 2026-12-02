@@ -1,5 +1,5 @@
-.prompt-model-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
-.prompt-model-bar span { padding: 4px 9px; border: 1px solid var(--ttk-border); border-radius: 7px; background: var(--ttk-card); color: var(--ttk-muted); font-size: 12px; }
+.prompt-model-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 8px 0 10px; padding: 6px 10px; border-radius: var(--ttk-radius-sm); background: var(--ttk-inset); color: var(--ttk-muted); font-size: 12px; }
+.prompt-model-bar span { display: inline-flex; align-items: center; }
 .prompt-status { margin: 4px 0 12px; color: var(--ttk-muted); font-size: 13px; }
 .prompt-update-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0; padding: 10px 12px; border: 1px solid var(--ttk-warning); border-radius: var(--ttk-radius-md); background: var(--ttk-warning-soft); }
 .prompt-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }

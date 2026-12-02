@@ -1,4 +1,5 @@
-import { actionButton, callout, h } from '../../ui/dom.js';
+import { actionButton, callout, featureHeader, featureTabs, h } from '../../ui/dom.js';
+import { captureFocus, restoreFocus } from '../../ui/focus-keep.js';
 import { searchField } from '../../ui/search-field.js';
 import { ToolkitError, errorMessage } from '../../kernel/errors.js';
 import { createActionRunner } from '../../ui/run-action.js';
@@ -92,6 +93,7 @@ export function mountPromptViewerPage(target, props) {
     const view = {
         enabled: props.enabled,
         tab: 'sent',
+        renderedTab: 'sent',
         filterSource: 'all',
         query: '',
         expandAll: null,
@@ -103,6 +105,9 @@ export function mountPromptViewerPage(target, props) {
     };
     let disposed = false;
     let resultsHost = null;
+    let pendingFocus = null;
+    let composing = false;
+    let pendingRender = false;
 
     const currentSnapshot = () => (view.tab === 'prediction' ? runtime.state.prediction : runtime.state.snapshot);
 
@@ -151,28 +156,27 @@ export function mountPromptViewerPage(target, props) {
     }
 
     function renderHeader(root) {
-        const toggle = h('input', { type: 'checkbox', checked: view.enabled });
-        toggle.addEventListener('change', () => {
-            const next = toggle.checked;
-            void run(async () => {
-                await props.setEnabled(next);
-                view.enabled = next;
-                if (next)
-                    await runtime.refreshInfo();
-                else {
-                    view.toggled = new Set();
-                    view.expandAll = null;
-                }
-            });
-        });
-        root.append(h('header', { className: 'feature-header' },
-            h('div', {},
-                h('p', { className: 'eyebrow', text: '提示词' }),
-                h('h2', { text: '提示词查看' }),
-                h('p', { text: '逐条查看最近一轮实际发送的提示词，并预测给定输入会组装成什么提示词。' }),
-            ),
-            h('label', { className: 'master-toggle' }, toggle, h('span', { text: view.enabled ? '已启用' : '未启用' })),
-        ));
+        root.append(featureHeader({
+            eyebrow: '提示词',
+            title: '提示词查看',
+            description: '逐条查看最近一轮实际发送的提示词，并预测给定输入会组装成什么提示词。',
+            toggle: {
+                checked: view.enabled,
+                control: 'master',
+                onChange: next => {
+                    void run(async () => {
+                        await props.setEnabled(next);
+                        view.enabled = next;
+                        if (next)
+                            await runtime.refreshInfo();
+                        else {
+                            view.toggled = new Set();
+                            view.expandAll = null;
+                        }
+                    });
+                },
+            },
+        }));
     }
 
     function renderStatus(root) {
@@ -204,10 +208,11 @@ export function mountPromptViewerPage(target, props) {
                 actionButton('查看新的一轮', () => {
                     runtime.acknowledgeUpdate();
                     render();
-                }, { className: 'primary' }),
+                }, { className: 'primary', dataset: { control: 'acknowledge-update' } }),
             ));
         }
-        if (runtime.state.status && view.enabled && !runtime.state.error)
+        const duplicateEmptyStatus = view.tab === 'sent' && !runtime.state.snapshot && runtime.state.status === '尚未捕获正文轮次。';
+        if (runtime.state.status && view.enabled && !runtime.state.error && !duplicateEmptyStatus)
             root.append(h('p', { className: 'prompt-status', text: runtime.state.status }));
     }
 
@@ -219,14 +224,17 @@ export function mountPromptViewerPage(target, props) {
 
     function renderTabs(root) {
         const tabs = [['sent', '上一轮'], ['prediction', '预测']];
-        root.append(h('nav', { className: 'feature-tabs' }, tabs.map(([id, label]) => actionButton(label, () => {
-            view.tab = id;
-            view.expandAll = null;
-            view.itemStates = new Map();
-            if (id === 'prediction')
-                void runtime.refreshInfo();
-            render();
-        }, { className: view.tab === id ? 'active' : '' }))));
+        root.append(featureTabs(tabs, {
+            active: view.tab,
+            onSelect: id => {
+                view.tab = id;
+                view.expandAll = null;
+                view.itemStates = new Map();
+                if (id === 'prediction')
+                    void runtime.refreshInfo();
+                render();
+            },
+        }));
     }
 
     function renderToolbar(root, snapshot) {
@@ -234,7 +242,7 @@ export function mountPromptViewerPage(target, props) {
         const counts = sourceCounts(items);
         if (view.filterSource !== 'all' && !counts.some(entry => entry.source === view.filterSource))
             view.filterSource = 'all';
-        const select = h('select', { className: 'prompt-source-filter', attrs: { 'aria-label': '来源筛选' } },
+        const select = h('select', { className: 'prompt-source-filter', dataset: { control: 'source-filter' }, attrs: { 'aria-label': '来源筛选' } },
             h('option', { value: 'all', text: '全部来源', selected: view.filterSource === 'all' }),
             counts.map(({ source, label, count }) => h('option', {
                 value: source,
@@ -249,6 +257,7 @@ export function mountPromptViewerPage(target, props) {
         const search = searchField({
             value: view.query,
             className: 'prompt-search-input',
+            dataset: { control: 'search-input' },
             placeholder: '搜索正文或条目名称',
             ariaLabel: '搜索提示词',
             // 只重绘结果区：重建整个页面会把正在输入的搜索框一起替换掉。
@@ -261,6 +270,7 @@ export function mountPromptViewerPage(target, props) {
                 h('input', {
                     type: 'checkbox',
                     checked: runtime.state.settings.defaultCollapsed === false,
+                    dataset: { control: 'default-expand' },
                     on: {
                         change: event => {
                             const checked = event.target.checked;
@@ -274,10 +284,10 @@ export function mountPromptViewerPage(target, props) {
                 }),
                 h('span', { text: '默认展开全部正文' }),
             ),
-            actionButton('全部展开', () => { view.expandAll = 'full'; view.itemStates = new Map(); render(); }, { className: 'secondary', disabled: items.length === 0 }),
-            actionButton('全部折叠', () => { view.expandAll = 'hidden'; view.itemStates = new Map(); render(); }, { className: 'secondary', disabled: items.length === 0 }),
-            actionButton('复制提示词', () => { void run(copyCurrent); }, { className: 'secondary', disabled: !snapshot }),
-            actionButton('下载 .txt', () => { void run(downloadCurrent); }, { className: 'primary', disabled: !snapshot || view.exporting }),
+            actionButton('全部展开', () => { view.expandAll = 'full'; view.itemStates = new Map(); render(); }, { className: 'secondary', dataset: { control: 'expand-all' }, disabled: items.length === 0 }),
+            actionButton('全部折叠', () => { view.expandAll = 'hidden'; view.itemStates = new Map(); render(); }, { className: 'secondary', dataset: { control: 'collapse-all' }, disabled: items.length === 0 }),
+            actionButton('复制提示词', () => { void run(copyCurrent); }, { className: 'secondary', dataset: { control: 'copy-prompt' }, disabled: !snapshot }),
+            actionButton('下载 .txt', () => { void run(downloadCurrent); }, { className: 'primary', dataset: { control: 'download-prompt' }, disabled: !snapshot || view.exporting }),
         ));
     }
 
@@ -321,7 +331,7 @@ export function mountPromptViewerPage(target, props) {
                 }
                 view.itemStates.set(key, next);
                 render();
-            }, { className: 'secondary' });
+            }, { className: 'secondary', dataset: { control: `item-toggle:${key}` } });
             return h('article', { className: 'prompt-item', dataset: { source: item.source } },
                 h('header', {},
                     h('div', { className: 'prompt-item-title' },
@@ -359,9 +369,11 @@ export function mountPromptViewerPage(target, props) {
             value: view.input,
             rows: 3,
             placeholder: '输入假设的用户消息，预测会组装成什么提示词',
+            dataset: { control: 'prediction-input' },
             attrs: { 'aria-label': '假设的用户消息' },
         });
         textarea.addEventListener('input', () => { view.input = textarea.value; });
+        textarea.addEventListener('compositionend', () => { view.input = textarea.value; });
         root.append(h('section', { className: 'prompt-prediction' },
             textarea,
             h('div', { className: 'prompt-prediction-actions' },
@@ -369,7 +381,7 @@ export function mountPromptViewerPage(target, props) {
                     void run(async () => {
                         await runtime.predict(view.input);
                     });
-                }, { className: 'primary', disabled }),
+                }, { className: 'primary', dataset: { control: 'predict-submit' }, disabled }),
             ),
             h('p', { className: 'prompt-prediction-hint', text: '预测通过宿主 dry-run 组装，会短暂占用宿主输入框并发出一轮 dry-run 事件，完成后立即还原；固定按普通聊天补全组装。' }),
         ));
@@ -387,11 +399,25 @@ export function mountPromptViewerPage(target, props) {
     function render() {
         if (disposed)
             return;
+        const captured = captureFocus(target);
+        if (captured)
+            pendingFocus = captured;
+        const canRestore = captured || target.ownerDocument.activeElement === target.ownerDocument.body;
+        const focusSnapshot = canRestore ? pendingFocus : null;
+        const worldPanelOpen = target.querySelector('.prompt-world-panel')?.open ?? false;
+        const resultsScroll = target.querySelector('.prompt-results')?.scrollTop ?? 0;
+        const pageScroll = target.parentElement?.scrollTop;
+        const prevTab = view.renderedTab;
+        const prevSnapshotKey = view.snapshotKey;
         const root = h('section', { className: 'feature-page prompt-viewer-page' });
         renderHeader(root);
         if (!view.enabled) {
             renderStatus(root);
             target.replaceChildren(root);
+            if (restoreFocus(target, focusSnapshot))
+                pendingFocus = null;
+            if (pageScroll !== undefined)
+                target.parentElement.scrollTop = pageScroll;
             return;
         }
         const snapshot = currentSnapshot();
@@ -401,12 +427,13 @@ export function mountPromptViewerPage(target, props) {
             view.expandAll = null;
             view.itemStates = new Map();
         }
+        view.renderedTab = view.tab;
         view.settings = runtime.state.settings;
         renderStatus(root);
         renderModelBar(root);
         renderTabs(root);
-        renderToolbar(root, snapshot);
         if (snapshot) {
+            renderToolbar(root, snapshot);
             renderWorldPanel(root, snapshot);
             resultsHost = h('div', { className: 'prompt-results' });
             renderItems(resultsHost, snapshot);
@@ -421,14 +448,45 @@ export function mountPromptViewerPage(target, props) {
         if (view.tab === 'prediction')
             renderPredictionForm(root);
         target.replaceChildren(root);
+        const sameContext = prevTab === view.tab && prevSnapshotKey === view.snapshotKey;
+        if (sameContext) {
+            const worldPanel = target.querySelector('.prompt-world-panel');
+            if (worldPanel && worldPanelOpen)
+                worldPanel.open = true;
+            if (resultsHost)
+                resultsHost.scrollTop = resultsScroll;
+        }
+        if (restoreFocus(target, focusSnapshot))
+            pendingFocus = null;
+        if (pageScroll !== undefined)
+            target.parentElement.scrollTop = pageScroll;
     }
 
-    const unsubscribe = runtime.subscribe(render);
+    const onCompositionStart = () => { composing = true; };
+    const onCompositionEnd = () => {
+        composing = false;
+        if (pendingRender) {
+            pendingRender = false;
+            render();
+        }
+    };
+    target.addEventListener('compositionstart', onCompositionStart);
+    target.addEventListener('compositionend', onCompositionEnd);
+
+    const unsubscribe = runtime.subscribe(() => {
+        if (composing) {
+            pendingRender = true;
+            return;
+        }
+        render();
+    });
     render();
     if (view.enabled)
         void runtime.refreshInfo();
     return () => {
         disposed = true;
+        target.removeEventListener('compositionstart', onCompositionStart);
+        target.removeEventListener('compositionend', onCompositionEnd);
         unsubscribe();
         target.replaceChildren();
     };
