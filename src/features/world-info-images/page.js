@@ -1,4 +1,4 @@
-import { actionButton, callout, h } from '../../ui/dom.js';
+import { actionButton, callout, featureHeader, h } from '../../ui/dom.js';
 import { createActionRunner } from '../../ui/run-action.js';
 import { captureFocus, restoreFocus } from '../../ui/focus-keep.js';
 import { createNoticeController, noticeBanner } from '../../ui/notice.js';
@@ -372,14 +372,15 @@ export function mountWorldInfoImagesPage(target, props) {
         renderedWorld = state.selectedWorld;
 
         const root = h('div', { className: 'wii-page' });
-        const toggle = h('input', { type: 'checkbox', checked: enabled });
-        toggle.addEventListener('change', () => void run(async () => { await props.setEnabled(toggle.checked); enabled = toggle.checked; }));
-
-        root.append(h('header', { className: 'feature-header' },
-            h('div', {}, h('p', { className: 'eyebrow', text: '世界书' }), h('h2', { text: '插入图片' }),
-                h('p', { text: '为条目绑定图片及独立描述；随条目激活发送，无需启用世界书管理。' })),
-            h('label', { className: 'master-toggle' }, toggle, h('span', { text: enabled ? '已启用' : '未启用' })),
-        ));
+        root.append(featureHeader({
+            eyebrow: '世界书',
+            title: '插入图片',
+            description: '为条目绑定图片及独立描述；随条目激活发送，无需启用世界书管理。',
+            toggle: {
+                checked: enabled,
+                onChange: next => void run(async () => { await props.setEnabled(next); enabled = next; }),
+            },
+        }));
 
         const banner = noticeBanner(notices.current, () => notices.clear(true));
         if (banner) root.append(banner);

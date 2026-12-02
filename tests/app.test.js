@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mountToolkitApp } from '../src/ui/main.js';
+import { featureHeader, featureTabs } from '../src/ui/dom.js';
 
 function feature(overrides = {}) {
     const id = overrides.id ?? 'chat-cleaner';
@@ -63,6 +64,7 @@ describe('toolkit shell', () => {
         await vi.waitFor(() => expect(target.querySelector('[data-test="chat-cleaner"]')).not.toBeNull());
         expect(appProps.setRoute).toHaveBeenCalledWith('chat-cleaner');
         expect(target.querySelector('[data-feature-id="chat-cleaner"]')?.textContent).toContain('未启用');
+        expect(target.querySelector('.workbench')?.classList.contains('has-single-feature')).toBe(true);
         app.unmount();
     });
 
@@ -75,6 +77,7 @@ describe('toolkit shell', () => {
         const appProps = props(features, { initialRoute: 'chat-cleaner' });
         const app = mountToolkitApp(target, appProps);
         expect(target.querySelectorAll('[data-feature-id]')).toHaveLength(2);
+        expect(target.querySelector('.workbench')?.classList.contains('has-single-feature')).toBe(false);
 
         target.querySelector('[data-feature-id="chat-export"]')?.click();
         await vi.waitFor(() => expect(target.querySelector('[data-test="chat-export"]')).not.toBeNull());
@@ -166,5 +169,59 @@ describe('leaving a feature with unsaved work', () => {
         document.querySelector('dialog button').click();
         await expect(asking).resolves.toBe(false);
         app.unmount();
+    });
+});
+
+describe('shared feature header and tabs', () => {
+    it('places the heading and switch in the same header row with description below', () => {
+        const onChange = vi.fn();
+        const header = featureHeader({
+            eyebrow: '提示词',
+            title: '提示词查看',
+            description: '查看最近一轮提示词。',
+            toggle: { checked: true, control: 'master', onChange },
+        });
+        const top = header.querySelector('.feature-header-top');
+        const input = top?.querySelector('.master-toggle input[type="checkbox"]');
+        expect(top?.querySelector('h2')?.textContent).toBe('提示词查看');
+        expect(input?.getAttribute('role')).toBe('switch');
+        expect(top?.querySelector('.master-toggle-label')?.textContent).toBe('已启用');
+        expect(header.querySelector('.feature-description')?.parentElement).toBe(header);
+
+        input.checked = false;
+        input.dispatchEvent(new Event('change'));
+        expect(onChange).toHaveBeenCalledWith(false, input);
+    });
+
+    it('updates scroll fade classes on overflowing feature tabs', () => {
+        const onSelect = vi.fn();
+        const nav = featureTabs([['a', '手动清洗'], ['b', '规则设置'], ['c', '运行状态']], {
+            active: 'a',
+            onSelect,
+        });
+        Object.defineProperty(nav, 'clientWidth', { value: 180, configurable: true });
+        Object.defineProperty(nav, 'scrollWidth', { value: 320, configurable: true });
+        let scrollLeft = 0;
+        Object.defineProperty(nav, 'scrollLeft', {
+            get: () => scrollLeft,
+            set: value => { scrollLeft = value; },
+            configurable: true,
+        });
+        nav.dispatchEvent(new Event('scroll'));
+        expect(nav.classList.contains('fade-left')).toBe(false);
+        expect(nav.classList.contains('fade-right')).toBe(true);
+
+        scrollLeft = 60;
+        nav.dispatchEvent(new Event('scroll'));
+        expect(nav.classList.contains('fade-left')).toBe(true);
+        expect(nav.classList.contains('fade-right')).toBe(true);
+
+        scrollLeft = 140;
+        nav.dispatchEvent(new Event('scroll'));
+        expect(nav.classList.contains('fade-left')).toBe(true);
+        expect(nav.classList.contains('fade-right')).toBe(false);
+
+        nav.querySelector('[data-control="tab-c"]')?.click();
+        expect(onSelect).toHaveBeenCalledWith('c');
     });
 });

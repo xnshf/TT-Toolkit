@@ -1,4 +1,4 @@
-import { actionButton, callout, h } from '../../ui/dom.js';
+import { actionButton, callout, featureHeader, h } from '../../ui/dom.js';
 import { captureFocus, restoreFocus } from '../../ui/focus-keep.js';
 import { estimateModelCallCount, isAnalyzable } from './sources.js';
 import { changeLabel, createConflictViews } from './views.js';
@@ -161,14 +161,12 @@ export function mountPromptConflictPage(target, props) {
                 disabled: state.phase === 'reading' || state.applying || !selected.length,
             });
         const root = h('section', { className: 'feature-page pc-page' },
-            h('header', { className: 'feature-header' },
-                h('div', {},
-                    h('p', { className: 'eyebrow', text: '提示词' }),
-                    h('h2', { text: '冲突检测' }),
-                    h('p', { text: '对照当前预设与挂载世界书中的常驻指令，并管理当前聊天的世界书屏蔽。' }),
-                ),
-                h('label', { className: 'master-toggle' }, toggle, h('span', { text: props.enabled ? '已启用' : '未启用' })),
-            ),
+            featureHeader({
+                eyebrow: '提示词',
+                title: '冲突检测',
+                description: '对照当前预设与挂载世界书中的常驻指令，并管理当前聊天的世界书屏蔽。',
+                toggle: { input: toggle },
+            }),
             h('div', { className: 'pc-controls' },
                 h('div', { className: 'pc-controls-meta' },
                     h('strong', { text: state.chatIdentity?.label ?? '正在读取聊天……' }),

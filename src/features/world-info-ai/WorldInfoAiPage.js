@@ -1,4 +1,4 @@
-import { actionButton, callout, h } from '../../ui/dom.js';
+import { actionButton, callout, featureHeader, h } from '../../ui/dom.js';
 import { searchField } from '../../ui/search-field.js';
 import { captureFocus, restoreFocus } from '../../ui/focus-keep.js';
 import { confirmDanger } from '../../ui/confirm.js';
@@ -421,9 +421,12 @@ export function mountWorldInfoAiPage(target, props) {
         const master = control('input', 'master', { type: 'checkbox', checked: view.enabled, disabled: locked() });
         master.addEventListener('change', () => { const next = master.checked; void run(() => commit(async () => { await props.setEnabled(next); view.enabled = next; notice(next ? '决策激活已启用。' : '决策激活已暂停。'); })); });
         const root = h('section', { className: 'feature-page world-ai-page' },
-            h('header', { className: 'feature-header' }, h('div', {}, h('p', { className: 'eyebrow', text: '世界书' }),
-                h('h2', { text: '决策激活' }), h('p', { text: '使用 Jev / System One 兼容模型判断接管条件的概率；不改写世界书正文。' })),
-                h('label', { className: 'master-toggle' }, master, h('span', { text: view.enabled ? '功能已启用' : '功能已暂停' }))),
+            featureHeader({
+                eyebrow: '世界书',
+                title: '决策激活',
+                description: '使用 Jev / System One 兼容模型判断接管条件的概率；不改写世界书正文。',
+                toggle: { input: master },
+            }),
             !view.enabled ? callout('功能已暂停：生成时不会请求决策模型；仍可编辑配置，手动测试需单独确认。') : null,
             runtime.state.warning ? callout(runtime.state.warning, 'warning') : null,
             runtime.state.error ? callout(runtime.state.error, 'warning') : null,

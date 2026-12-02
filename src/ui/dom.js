@@ -74,10 +74,56 @@ export function bindScrollFade(element) {
         element.classList.toggle('fade-right', element.scrollLeft < max - 1);
     };
     element.addEventListener('scroll', update, { passive: true });
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
+    if (typeof ResizeObserver === 'function') {
+        const observer = new ResizeObserver(update);
+        observer.observe(element);
+    }
     update();
     return update;
+}
+
+// 统一功能页头：标题与主开关同行，说明独立通栏，避免窄屏把开关挤到描述下方。
+export function featureHeader({ eyebrow = '', title, description = '', toggle = null }) {
+    const titleBlock = h('div', { className: 'feature-header-title' },
+        eyebrow ? h('p', { className: 'eyebrow', text: eyebrow }) : null,
+        h('h2', { text: title }),
+    );
+    let control = null;
+    if (toggle) {
+        const input = toggle.input ?? h('input', {
+            type: 'checkbox',
+            checked: Boolean(toggle.checked),
+            disabled: Boolean(toggle.disabled),
+            dataset: toggle.control ? { control: toggle.control } : undefined,
+        });
+        if (!input.hasAttribute('role'))
+            input.setAttribute('role', 'switch');
+        if (toggle.onChange)
+            input.addEventListener('change', () => toggle.onChange(input.checked, input));
+        const labelNode = toggle.label instanceof Node
+            ? toggle.label
+            : h('span', { text: toggle.label ?? (input.checked ? '已启用' : '未启用') });
+        if (labelNode instanceof Element)
+            labelNode.classList.add('master-toggle-label');
+        control = h('label', { className: 'master-toggle' }, labelNode, input);
+    }
+    return h('header', { className: 'feature-header' },
+        h('div', { className: 'feature-header-top' }, titleBlock, control),
+        description ? h('p', { className: 'feature-description', text: description }) : null,
+    );
+}
+
+// 统一页内标签栏：窄容器横向溢出时显示边缘渐隐提示。
+export function featureTabs(tabs, { active, onSelect, ariaLabel = '' }) {
+    const nav = h('nav', {
+        className: 'feature-tabs',
+        attrs: ariaLabel ? { 'aria-label': ariaLabel } : undefined,
+    }, tabs.map(([id, label]) => actionButton(label, () => onSelect(id), {
+        className: active === id ? 'active' : '',
+        dataset: { control: `tab-${id}` },
+    })));
+    bindScrollFade(nav);
+    return nav;
 }
 
 export function callout(text, kind = '') {

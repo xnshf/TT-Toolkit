@@ -182,6 +182,7 @@ export class ToolkitApp {
             ? categories.find(category => category.id === activeFeature.category.id)
             : null;
         this.workbench.classList.toggle('has-feature-navigation', Boolean(activeCategory));
+        this.workbench.classList.toggle('has-single-feature', activeCategory?.features.length === 1);
 
         const overview = actionButton('总览', () => { void this.navigate('overview'); }, {
             className: this.route === 'overview' ? 'overview-link active' : 'overview-link',

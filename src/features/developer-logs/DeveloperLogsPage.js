@@ -1,4 +1,4 @@
-import { actionButton, callout, h } from '../../ui/dom.js';
+import { actionButton, callout, featureHeader, h } from '../../ui/dom.js';
 import { searchField } from '../../ui/search-field.js';
 import { errorMessage } from '../../kernel/errors.js';
 import { logFileExportFailure } from '../../kernel/file-export.js';
@@ -289,14 +289,12 @@ export function mountDeveloperLogsPage(target, props) {
             }
         });
     });
-    root.append(h('header', { className: 'feature-header' },
-        h('div', {},
-            h('p', { className: 'eyebrow', text: '设置' }),
-            h('h2', { text: '日志' }),
-            h('p', { text: '记录、筛选并导出 TT-Toolkit 的结构化诊断事件。' }),
-        ),
-        h('label', { className: 'master-toggle' }, toggle, enabledStatus),
-    ));
+    root.append(featureHeader({
+        eyebrow: '设置',
+        title: '日志',
+        description: '记录、筛选并导出 TT-Toolkit 的结构化诊断事件。',
+        toggle: { input: toggle, label: enabledStatus },
+    }));
     const privacyWarning = slot(target.ownerDocument);
     const warnings = slot(target.ownerDocument);
     const notice = slot(target.ownerDocument);
