@@ -106,35 +106,71 @@ describe('OpenAI-compatible model discovery', () => {
             code: 'LLM_MODELS_RESPONSE_INVALID',
         });
     });
+
+    it('maps rejected host invoke errors to sanitized Chinese messages and distinguishes endpoint cancellation', async () => {
+        const rawFailure = new Error('Upstream 401 from https://private.example.invalid using sk-leak-123');
+        const failed = await fetchOpenAiCompatibleModels({}, preset(), {
+            request: vi.fn(async () => { throw rawFailure; }),
+        }).catch(error => error);
+        expect(failed).toMatchObject({ code: 'LLM_MODELS_HTTP_FAILED' });
+        expect(failed.message).toContain('无法连接该模型服务');
+        expect(failed.message).not.toMatch(/private\.example\.invalid|sk-leak-123|Upstream 401/);
+
+        const cancelledError = new Error('Endpoint authorization cancelled by user');
+        cancelledError.cause = { Cancelled: 'Endpoint authorization cancelled by user' };
+        const cancelled = await fetchOpenAiCompatibleModels({}, preset(), {
+            request: vi.fn(async () => { throw cancelledError; }),
+        }).catch(error => error);
+        expect(cancelled).toMatchObject({ code: 'LLM_MODELS_CANCELLED' });
+        expect(cancelled.message).toContain('已取消');
+    });
 });
 
 describe('TauriTavern OpenAI-compatible transport', () => {
-    it('uses the native chat-completion commands with the preset URL and key', async () => {
-        const safeInvoke = vi.fn(async command => command === 'get_chat_completions_status'
-            ? { data: [] }
-            : { choices: [{ message: { content: '{}' } }] });
-        const host = new TauriTavernHost();
-        host.abi = { invoke: { safeInvoke } };
+    it('passes the required locale to native chat-completion commands and rejects missing safeInvoke', async () => {
+        const previousLang = document.documentElement.lang;
+        document.documentElement.lang = 'zh-CN';
+        try {
+            const safeInvoke = vi.fn(async (command, args) => {
+                if (typeof args?.locale !== 'string' || !args.locale.trim())
+                    throw new Error(`invalid args \`locale\` for command \`${command}\`: missing required key locale`);
+                return command === 'get_chat_completions_status'
+                    ? { data: [] }
+                    : { choices: [{ message: { content: '{}' } }] };
+            });
+            const host = new TauriTavernHost();
+            host.abi = { invoke: { safeInvoke } };
 
-        await host.getOpenAiCompatibleStatus(preset());
-        await host.generateOpenAiCompatible(preset(), { model: 'model-a', messages: [] }, new AbortController().signal);
+            await host.getOpenAiCompatibleStatus(preset());
+            await host.generateOpenAiCompatible(preset(), { model: 'model-a', messages: [] }, new AbortController().signal);
 
-        expect(safeInvoke).toHaveBeenNthCalledWith(1, 'get_chat_completions_status', {
-            dto: expect.objectContaining({
-                custom_url: '',
-                reverse_proxy: 'https://api.example.invalid/v1',
-                proxy_password: 'secret-key',
-            }),
-        });
-        expect(safeInvoke).toHaveBeenNthCalledWith(2, 'generate_chat_completion', expect.objectContaining({
-            requestId: expect.any(String),
-            dto: expect.objectContaining({
-                custom_url: '',
-                reverse_proxy: 'https://api.example.invalid/v1',
-                proxy_password: 'secret-key',
-                model: 'model-a',
-            }),
-        }));
+            expect(safeInvoke).toHaveBeenNthCalledWith(1, 'get_chat_completions_status', {
+                locale: 'zh-cn',
+                dto: expect.objectContaining({
+                    custom_url: '',
+                    reverse_proxy: 'https://api.example.invalid/v1',
+                    proxy_password: 'secret-key',
+                }),
+            });
+            expect(safeInvoke).toHaveBeenNthCalledWith(2, 'generate_chat_completion', expect.objectContaining({
+                requestId: expect.any(String),
+                locale: 'zh-cn',
+                dto: expect.objectContaining({
+                    custom_url: '',
+                    reverse_proxy: 'https://api.example.invalid/v1',
+                    proxy_password: 'secret-key',
+                    model: 'model-a',
+                }),
+            }));
+
+            const missingHost = new TauriTavernHost();
+            missingHost.abi = {};
+            await expect(missingHost.getOpenAiCompatibleStatus(preset())).rejects.toMatchObject({ code: 'HOST_ABI_MISSING' });
+            await expect(missingHost.generateOpenAiCompatible(preset(), { model: 'model-a', messages: [] })).rejects.toMatchObject({ code: 'HOST_ABI_MISSING' });
+        }
+        finally {
+            document.documentElement.lang = previousLang;
+        }
     });
 });
 

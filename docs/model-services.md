@@ -18,7 +18,7 @@ URL 可填 http(s) 基础地址或完整 `/systemone`；严格拒绝 URL 内嵌�
 
 ## OpenAI Chat Completions（保留）
 
-URL 可填版本根路径或完整 `/chat/completions`、`/models`，后二者还原为 Base URL。此协议仍使用宿主原生后端进行模型发现与生成，生成使用零温度、任务指定输出长度及优先 `json_schema`；不能用于决策激活。
+URL 可填版本根路径或完整 `/chat/completions`、`/models`，后二者还原为 Base URL。此协议仍使用宿主原生后端进行模型发现与生成，调用按宿主命令契约附带当前页面语言 `locale`（用于首次连接未知自定义端点时的宿主授权弹窗），生成使用零温度、任务指定输出长度及优先 `json_schema`；不能用于决策激活。模型发现若遭宿主拒绝，按用户取消端点授权或连接失败返回脱敏中文提示，不直接展示宿主原始错误正文。
 
 `LlmTaskService` 保留 `json_schema` → `json_object` → 普通 JSON 提取的格式降级，格式拒绝、空正文或单次格式超时可继续下一格式；用户取消立即停止，最终结果仍须任务校验。保存/修改 OpenAI 预设会后台探测缺失的 JSON 能力，写入 `llm-preset-json-capabilities-v1`（预设 ID、格式、时间，7 天过期）。此行为可能发出模型请求，**只适用于 OpenAI 预设**，不适用于 System One。
 

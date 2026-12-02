@@ -2,6 +2,11 @@ import { ToolkitError } from './errors.js';
 import { valueType } from './chat-diagnostics.js';
 import { REGEX_URL, dynamicImport } from './host-abi.js';
 
+function resolveHostLocale() {
+    const raw = globalThis.document?.documentElement?.lang || globalThis.navigator?.language || 'en';
+    return String(raw).trim().toLowerCase() || 'en';
+}
+
 // generationMethods: 由 host.js 按宿主能力拆分，方法体与拆分前一致。
 export const generationMethods = {
     isGenerationInProgress() {
@@ -62,7 +67,10 @@ export const generationMethods = {
         await context.eventSource.emit(event, ...args);
     },
     async getOpenAiCompatibleStatus(preset) {
+        if (typeof this.abi?.invoke?.safeInvoke !== 'function')
+            throw new ToolkitError('HOST_ABI_MISSING', 'TauriTavern 缺少模型状态请求接口。');
         return this.abi.invoke.safeInvoke('get_chat_completions_status', {
+            locale: resolveHostLocale(),
             dto: {
                 chat_completion_source: 'custom',
                 custom_api_format: 'openai_compat',
@@ -73,6 +81,8 @@ export const generationMethods = {
         });
     },
     async generateOpenAiCompatible(preset, payload, signal) {
+        if (typeof this.abi?.invoke?.safeInvoke !== 'function')
+            throw new ToolkitError('HOST_ABI_MISSING', 'TauriTavern 缺少模型生成请求接口。');
         if (signal?.aborted)
             throw new DOMException('aborted', 'AbortError');
         const requestId = crypto.randomUUID();
@@ -85,6 +95,7 @@ export const generationMethods = {
         try {
             const result = await this.abi.invoke.safeInvoke('generate_chat_completion', {
                 requestId,
+                locale: resolveHostLocale(),
                 dto: {
                     ...structuredClone(payload),
                     chat_completion_source: 'custom',
