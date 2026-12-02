@@ -1,4 +1,4 @@
-import { actionButton, callout, h } from '../../ui/dom.js';
+import { actionButton, callout, featureHeader, h } from '../../ui/dom.js';
 import { errorMessage } from '../../kernel/errors.js';
 import { createNoticeController, noticeBanner } from '../../ui/notice.js';
 import { confirmDanger } from '../../ui/confirm.js';
@@ -9,6 +9,7 @@ import { createDetailView } from './detail-view.js';
 import { createEntryCards } from './entry-cards.js';
 import { createTagEditor } from './tag-editor.js';
 import { createActionRunner } from '../../ui/run-action.js';
+import { searchField } from '../../ui/search-field.js';
 
 const SOURCE_LABELS = {
     chat: '当前聊天',
@@ -184,23 +185,20 @@ export function mountWorldInfoEditorPage(target, props) {
     });
 
     function renderHeader(root) {
-        const toggle = h('input', { type: 'checkbox', checked: view.enabled });
-        toggle.addEventListener('change', () => {
-            const next = toggle.checked;
-            void run(async () => {
-                await props.setEnabled(next);
-                view.enabled = next;
-            });
-        });
-
-        root.append(h('header', { className: 'feature-header' },
-            h('div', {},
-                h('p', { className: 'eyebrow', text: '世界书' }),
-                h('h2', { text: '世界书管理' }),
-                h('p', { text: '查看、检索并编辑世界书条目设定，支持主次关键词与双轨自动保存。' }),
-            ),
-            h('label', { className: 'master-toggle' }, toggle, h('span', { text: view.enabled ? '已启用' : '未启用' })),
-        ));
+        root.append(featureHeader({
+            eyebrow: '世界书',
+            title: '世界书管理',
+            description: '查看、检索并编辑世界书条目设定，支持主次关键词与双轨自动保存。',
+            toggle: {
+                checked: view.enabled,
+                onChange: next => {
+                    void run(async () => {
+                        await props.setEnabled(next);
+                        view.enabled = next;
+                    });
+                },
+            },
+        }));
 
         noticeSlot = h('div');
         syncNotice();
@@ -283,17 +281,18 @@ export function mountWorldInfoEditorPage(target, props) {
 
     function renderSearchAndFilter() {
         const state = runtime.state;
-        const searchInput = h('input', {
-            type: 'text',
-            value: state.searchQuery,
-            placeholder: '搜索标题、关键词或正文…',
-            attrs: { 'aria-label': '搜索世界书条目' },
-        });
-        searchInput.addEventListener('input', () => {
-            runtime.setSearchQuery(searchInput.value);
+        const applySearch = value => {
+            runtime.setSearchQuery(value);
             const list = target.querySelector('.wie-card-list');
             if (list) renderCards(list);
             updateClear();
+        };
+        const searchInput = searchField({
+            value: state.searchQuery,
+            placeholder: '搜索标题、关键词或正文…',
+            ariaLabel: '搜索世界书条目',
+            dataset: { control: 'search' },
+            onQuery: applySearch,
         });
 
         const clearBtn = h('button', {
@@ -304,10 +303,7 @@ export function mountWorldInfoEditorPage(target, props) {
         });
         clearBtn.addEventListener('click', () => {
             searchInput.value = '';
-            runtime.setSearchQuery('');
-            const list = target.querySelector('.wie-card-list');
-            if (list) renderCards(list);
-            updateClear();
+            searchInput.dispatchEvent(new Event('input'));
             searchInput.focus();
         });
         const updateClear = () => clearBtn.toggleAttribute('hidden', !searchInput.value);

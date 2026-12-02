@@ -17,7 +17,7 @@
   .wie-mobile-view-header { display: flex; }
   .wie-mobile-tabs { display: flex; }
   .wie-detail-header { display: none; }
-  .wie-root > .feature-header { display: none; }
+  .wie-root.wie-edit-view > .feature-header { display: none; }
   .wie-root .wie-top-bar { padding: 8px 10px; }
   .wie-list-pane {
     border-right: none;

@@ -164,4 +164,67 @@ describe('model settings page', () => {
         await expect(asking).resolves.toBe(false);
         dispose();
     });
+
+    it('keeps focus on active radio, protocol select, reveal toggle and async action buttons across rerenders', async () => {
+        const wrapper = document.createElement('div');
+        const target = document.createElement('div');
+        wrapper.append(target);
+        document.body.append(wrapper);
+        const modelRuntime = runtime();
+        modelRuntime.state.settings.presets.push({
+            id: 'two', name: 'Secondary', protocol: 'openai', apiUrl: 'https://second.example.invalid/v1', model: 'model-2', apiKey: 'key-2',
+        });
+        let finishFetch;
+        modelRuntime.fetchModels = vi.fn(() => new Promise(resolve => { finishFetch = resolve; }));
+        const dispose = mountModelSettingsPage(target, { runtime: modelRuntime });
+        await Promise.resolve();
+
+        const radios = target.querySelectorAll('input[type="radio"]');
+        radios[1].focus();
+        radios[1].checked = true;
+        radios[1].dispatchEvent(new Event('change'));
+        expect(target.querySelectorAll('input[type="radio"]')[1]).toBe(radios[1]);
+        expect(document.activeElement).toBe(radios[1]);
+
+        const protocol = target.querySelectorAll('select[aria-label="服务协议"]')[0];
+        protocol.focus();
+        protocol.value = 'systemone';
+        protocol.dispatchEvent(new Event('change'));
+        expect(document.activeElement).toBe(target.querySelectorAll('select[aria-label="服务协议"]')[0]);
+
+        const reveal = [...target.querySelectorAll('button')].find(node => node.textContent === '显示');
+        reveal.focus();
+        reveal.click();
+        expect(document.activeElement).toBe([...target.querySelectorAll('button')].find(node => node.textContent === '隐藏'));
+
+        wrapper.scrollTop = 90;
+        const fetchButton = [...target.querySelectorAll('button')].find(node => node.textContent === '获取模型');
+        fetchButton.focus();
+        fetchButton.click();
+        const secondName = target.querySelectorAll('.model-preset-card')[1].querySelector('input[placeholder="例如：本地模型"]');
+        secondName.focus();
+        secondName.value = 'Edited Name';
+        secondName.dispatchEvent(new Event('input'));
+        secondName.setSelectionRange(2, 6);
+
+        finishFetch(['model-x']);
+        await vi.waitFor(() => expect(target.textContent).toContain('已从服务端获取 1 个模型名称'));
+
+        const nextSecondName = target.querySelectorAll('.model-preset-card')[1].querySelector('input[placeholder="例如：本地模型"]');
+        expect(document.activeElement).toBe(nextSecondName);
+        expect([nextSecondName.selectionStart, nextSecondName.selectionEnd]).toEqual([2, 6]);
+        expect(wrapper.scrollTop).toBe(90);
+
+        let finishSecondFetch;
+        modelRuntime.fetchModels = vi.fn(() => new Promise(resolve => { finishSecondFetch = resolve; }));
+        const fetchButtonAfter = [...target.querySelectorAll('button')].find(node => node.textContent === '获取模型');
+        fetchButtonAfter.focus();
+        fetchButtonAfter.click();
+        finishSecondFetch(['model-y']);
+        await vi.waitFor(() => expect([...target.querySelectorAll('button')].find(node => node.textContent === '获取模型')?.disabled).toBe(false));
+        expect(document.activeElement).toBe([...target.querySelectorAll('button')].find(node => node.textContent === '获取模型'));
+
+        dispose();
+        wrapper.remove();
+    });
 });

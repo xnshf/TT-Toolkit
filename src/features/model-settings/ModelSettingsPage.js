@@ -1,10 +1,12 @@
-import { actionButton, callout, h } from '../../ui/dom.js';
+import { actionButton, callout, featureHeader, h } from '../../ui/dom.js';
+import { captureFocus, restoreFocus } from '../../ui/focus-keep.js';
 import { createActionRunner } from '../../ui/run-action.js';
 import { unsavedChangesGuard } from '../../ui/leave-guard.js';
 
 function input(value, onInput, options = {}) {
     const element = h('input', { value, ...options });
     element.addEventListener('input', () => onInput(element.value));
+    element.addEventListener('compositionend', () => onInput(element.value));
     return element;
 }
 
@@ -21,6 +23,16 @@ export function mountModelSettingsPage(target, props) {
         confirmingReset: false,
     };
     let disposed = false;
+    let pendingFocus = null;
+    let composing = false;
+    let pendingRender = false;
+    const requestRender = () => {
+        if (composing) {
+            pendingRender = true;
+            return;
+        }
+        render();
+    };
 
     // 预设（含访问密钥）只在点“保存模型预设”时落盘；密钥不会被插件保存副本，丢了无法恢复。
     props.setLeaveGuard?.(unsavedChangesGuard(target.ownerDocument, {
@@ -82,7 +94,7 @@ export function mountModelSettingsPage(target, props) {
         }
         finally {
             view.loadingModels.delete(preset.id);
-            render();
+            requestRender();
         }
     }
 
@@ -103,7 +115,7 @@ export function mountModelSettingsPage(target, props) {
         }
         finally {
             view.testingConnections.delete(preset.id);
-            render();
+            requestRender();
         }
     }
 
@@ -111,9 +123,15 @@ export function mountModelSettingsPage(target, props) {
         const models = view.modelOptions.get(preset.id) ?? [];
         const modelListId = `ttk-model-list-${preset.id}`;
         const checking = view.loadingModels.has(preset.id) || view.testingConnections.has(preset.id);
-        const active = h('input', { type: 'radio', name: 'active-llm-preset', checked: view.draft.activePresetId === preset.id });
-        active.addEventListener('change', () => { view.draft.activePresetId = preset.id; render(); });
-        const protocol = h('select', { disabled: checking || runtime.state.busy, attrs: { 'aria-label': '服务协议' } },
+        const keyPrefix = `preset-${preset.id}`;
+        const active = h('input', {
+            type: 'radio',
+            name: 'active-llm-preset',
+            checked: view.draft.activePresetId === preset.id,
+            dataset: { control: `${keyPrefix}-active` },
+        });
+        active.addEventListener('change', () => { view.draft.activePresetId = preset.id; });
+        const protocol = h('select', { disabled: checking || runtime.state.busy, dataset: { control: `${keyPrefix}-protocol` }, attrs: { 'aria-label': '服务协议' } },
             h('option', { value: 'openai', text: 'OpenAI-compatible（文本生成）' }),
             h('option', { value: 'systemone', text: 'System One / Jev（概率决策）' }),
         );
@@ -128,24 +146,27 @@ export function mountModelSettingsPage(target, props) {
             autocomplete: 'new-password',
             spellcheck: false,
             placeholder: 'API Key（本地无鉴权服务可留空）',
+            dataset: { control: `${keyPrefix}-key` },
         });
         return h('section', { className: 'model-preset-card' },
             h('div', { className: 'model-preset-heading' },
                 h('label', {}, active, h('strong', { text: '设为当前预设' })),
-                actionButton('删除', () => removePreset(preset.id), { className: 'secondary' }),
+                actionButton('删除', () => removePreset(preset.id), { className: 'secondary', dataset: { control: `${keyPrefix}-delete` } }),
             ),
-            h('label', {}, h('span', { text: '预设名称' }), input(preset.name, value => { preset.name = value; }, { placeholder: '例如：本地模型' })),
+            h('label', {}, h('span', { text: '预设名称' }), input(preset.name, value => { preset.name = value; }, { placeholder: '例如：本地模型', dataset: { control: `${keyPrefix}-name` } })),
             h('label', {}, h('span', { text: '服务协议' }), protocol),
-            h('label', {}, h('span', { text: 'API URL' }), input(preset.apiUrl, value => { preset.apiUrl = value; }, { placeholder: preset.protocol === 'systemone' ? 'https://example.invalid/v1/systemone' : 'https://example.invalid/v1', spellcheck: false })),
+            h('label', {}, h('span', { text: 'API URL' }), input(preset.apiUrl, value => { preset.apiUrl = value; }, { placeholder: preset.protocol === 'systemone' ? 'https://example.invalid/v1/systemone' : 'https://example.invalid/v1', spellcheck: false, dataset: { control: `${keyPrefix}-url` } })),
             preset.protocol === 'systemone' ? h('p', { className: 'model-protocol-note', text: '直连 System One：填写基础 URL 或完整 /systemone；服务需允许跨域。测试连接仅获取模型列表，不发送付费判断，也不后台探测 JSON 能力。' }) : null,
             h('label', {}, h('span', { text: '模型' }), h('div', { className: 'model-control' },
-                input(preset.model, value => { preset.model = value; }, { placeholder: 'model-name', spellcheck: false, attrs: { list: modelListId } }),
+                input(preset.model, value => { preset.model = value; }, { placeholder: 'model-name', spellcheck: false, dataset: { control: `${keyPrefix}-model` }, attrs: { list: modelListId } }),
                 actionButton(view.loadingModels.has(preset.id) ? '获取中…' : '获取模型', () => { void loadModels(preset); }, {
                     className: 'secondary',
+                    dataset: { control: `${keyPrefix}-fetch` },
                     disabled: checking,
                 }),
                 actionButton(view.testingConnections.has(preset.id) ? '检测中…' : '测试连接', () => { void testConnection(preset); }, {
                     className: 'secondary',
+                    dataset: { control: `${keyPrefix}-test` },
                     disabled: checking,
                 }),
                 h('datalist', { id: modelListId }, models.map(model => h('option', { value: model }))),
@@ -156,7 +177,7 @@ export function mountModelSettingsPage(target, props) {
                     if (view.revealed.has(preset.id)) view.revealed.delete(preset.id);
                     else view.revealed.add(preset.id);
                     render();
-                }, { className: 'secondary' }),
+                }, { className: 'secondary', dataset: { control: `${keyPrefix}-reveal` } }),
             )),
         );
     }
@@ -164,12 +185,18 @@ export function mountModelSettingsPage(target, props) {
     function render() {
         if (disposed)
             return;
+        const captured = captureFocus(target);
+        if (captured)
+            pendingFocus = captured;
+        const canRestore = captured || target.ownerDocument.activeElement === target.ownerDocument.body;
+        const focusSnapshot = canRestore ? pendingFocus : null;
+        const pageScroll = target.parentElement?.scrollTop;
         const root = h('section', { className: 'feature-page' },
-            h('header', { className: 'feature-header' }, h('div', {},
-                h('p', { className: 'eyebrow', text: '设置' }),
-                h('h2', { text: '模型服务' }),
-                h('p', { text: '管理 OpenAI-compatible 文本生成与 System One / Jev 概率决策预设。' }),
-            )),
+            featureHeader({
+                eyebrow: '设置',
+                title: '模型服务',
+                description: '管理 OpenAI-compatible 文本生成与 System One / Jev 概率决策预设。',
+            }),
             callout('API URL、模型和访问密钥作为一组预设保存在 tt-toolkit 扩展存储中。密钥不会写入日志或导出；界面默认遮蔽。', 'warning'),
         );
         if (runtime.state.error)
@@ -185,19 +212,19 @@ export function mountModelSettingsPage(target, props) {
             !loaded ? actionButton(busy ? '处理中…' : '重新加载', () => {
                 view.confirmingReset = false;
                 void runtime.load();
-            }, { className: 'secondary', disabled: busy }) : null,
-            actionButton('添加预设', addPreset, { className: 'secondary', disabled: !canEdit }),
+            }, { className: 'secondary', dataset: { control: 'reload-presets' }, disabled: busy }) : null,
+            actionButton('添加预设', addPreset, { className: 'secondary', dataset: { control: 'add-preset' }, disabled: !canEdit }),
             actionButton('保存模型预设', () => {
                 void run(async () => {
                     runtime.protectDraft(view.draft);
                     await runtime.save(structuredClone(view.draft));
                     view.draft = structuredClone(runtime.state.settings);
                 });
-            }, { className: 'primary', disabled: !canEdit }),
+            }, { className: 'primary', dataset: { control: 'save-presets' }, disabled: !canEdit }),
             actionButton(damaged ? '重置损坏的模型预设' : '重置模型预设', () => {
                 view.confirmingReset = true;
                 render();
-            }, { className: 'secondary', disabled: !canReset }),
+            }, { className: 'secondary', dataset: { control: 'reset-presets' }, disabled: !canReset }),
         ));
         if (view.confirmingReset) {
             root.append(callout('重置将清除所有模型预设及访问密钥，不影响聊天或其它设置。插件不保留备份，无法撤销；需要保留时请先自行备份。', 'warning'));
@@ -210,8 +237,8 @@ export function mountModelSettingsPage(target, props) {
                         view.revealed.clear();
                         view.confirmingReset = false;
                     });
-                }, { className: 'primary', disabled: !canReset }),
-                actionButton('取消重置', () => { view.confirmingReset = false; render(); }, { className: 'secondary', disabled: runtime.state.busy }),
+                }, { className: 'primary', dataset: { control: 'confirm-reset' }, disabled: !canReset }),
+                actionButton('取消重置', () => { view.confirmingReset = false; render(); }, { className: 'secondary', dataset: { control: 'cancel-reset' }, disabled: runtime.state.busy }),
             ));
         }
         if (loaded) {
@@ -220,17 +247,34 @@ export function mountModelSettingsPage(target, props) {
                 root.append(callout('尚无模型预设。添加并保存匹配功能协议的预设后即可使用模型服务。'));
         }
         target.replaceChildren(root);
+        if (restoreFocus(target, focusSnapshot))
+            pendingFocus = null;
+        if (pageScroll !== undefined)
+            target.parentElement.scrollTop = pageScroll;
     }
+
+    const onCompositionStart = () => { composing = true; };
+    const onCompositionEnd = () => {
+        composing = false;
+        if (pendingRender) {
+            pendingRender = false;
+            render();
+        }
+    };
+    target.addEventListener('compositionstart', onCompositionStart);
+    target.addEventListener('compositionend', onCompositionEnd);
 
     const unsubscribe = runtime.subscribe(() => {
         if (!runtime.state.busy && runtime.state.loaded && !runtime.state.error)
             view.draft = structuredClone(runtime.state.settings);
-        render();
+        requestRender();
     });
     render();
     void runtime.load();
     return () => {
         disposed = true;
+        target.removeEventListener('compositionstart', onCompositionStart);
+        target.removeEventListener('compositionend', onCompositionEnd);
         unsubscribe();
         target.replaceChildren();
     };

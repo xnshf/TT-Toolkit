@@ -219,6 +219,39 @@ describe('WorldInfoEditorPage', () => {
         finally { dispose(); target.remove(); }
     });
 
+    it('uses searchField IME semantics in the world info editor search box and allows repeating a cleared query', async () => {
+        const target = document.body.appendChild(document.createElement('div'));
+        const host = createMockHost();
+        const runtime = new WorldInfoEditorRuntime(host);
+        const dispose = mountWorldInfoEditorPage(target, { runtime, enabled: true, setEnabled: vi.fn() });
+        try {
+            await vi.waitFor(() => expect(target.querySelectorAll('.wie-card')).toHaveLength(2));
+            const search = target.querySelector('.wie-search-box input');
+            expect(search.type).toBe('search');
+
+            search.focus();
+            search.value = 'tushuguan';
+            search.dispatchEvent(new InputEvent('input', { isComposing: true }));
+            expect(runtime.state.searchQuery).toBe('');
+            expect(target.querySelectorAll('.wie-card')).toHaveLength(2);
+
+            search.value = '图书馆';
+            search.dispatchEvent(new CompositionEvent('compositionend'));
+            expect(runtime.state.searchQuery).toBe('图书馆');
+            expect(target.querySelectorAll('.wie-card')).toHaveLength(1);
+
+            target.querySelector('.wie-search-clear').click();
+            expect(runtime.state.searchQuery).toBe('');
+            expect(target.querySelectorAll('.wie-card')).toHaveLength(2);
+
+            search.value = '图书馆';
+            search.dispatchEvent(new Event('input'));
+            expect(runtime.state.searchQuery).toBe('图书馆');
+            expect(target.querySelectorAll('.wie-card')).toHaveLength(1);
+        }
+        finally { dispose(); target.remove(); }
+    });
+
     it('expires a notice without replacing a focused trigger-word input or losing its pending word', async () => {
         const target = document.body.appendChild(document.createElement('div'));
         const host = createMockHost();
