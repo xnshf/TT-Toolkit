@@ -92,4 +92,41 @@ describe('chat cleaner high-risk actions', () => {
         expect(button(target, '永久提交清洗').disabled).toBe(true);
         expect(target.textContent).toContain('请重新扫描后再永久提交');
     });
+
+    it('keeps focus, caret and scroll when a save notice expires during rule editing', async () => {
+        vi.useFakeTimers();
+        const wrapper = document.createElement('div');
+        const target = document.createElement('div');
+        wrapper.append(target);
+        document.body.append(wrapper);
+        const cleaner = runtime();
+        const dispose = mountChatCleanerPage(target, { runtime: cleaner, enabled: true, setEnabled: vi.fn() });
+        try {
+            button(target, '规则设置').click();
+            button(target, '添加字面规则').click();
+            button(target, '保存规则').click();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(target.querySelector('.feature-notice')?.textContent).toContain('设置已保存');
+
+            wrapper.scrollTop = 80;
+            const start = target.querySelector('input[placeholder="开始标记（可单独使用）"]');
+            start.focus();
+            start.value = '<think>';
+            start.dispatchEvent(new Event('input'));
+            start.setSelectionRange(1, 6);
+
+            await vi.advanceTimersByTimeAsync(4500);
+
+            const nextStart = target.querySelector('input[placeholder="开始标记（可单独使用）"]');
+            expect(target.querySelector('.feature-notice')).toBeNull();
+            expect(document.activeElement).toBe(nextStart);
+            expect([nextStart.selectionStart, nextStart.selectionEnd]).toEqual([1, 6]);
+            expect(wrapper.scrollTop).toBe(80);
+        }
+        finally {
+            dispose();
+            vi.useRealTimers();
+            wrapper.remove();
+        }
+    });
 });

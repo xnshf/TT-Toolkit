@@ -148,4 +148,42 @@ describe('chat exporter page', () => {
         await vi.waitFor(() => expect(target.textContent).toContain('导出成功'));
         dispose();
     });
+
+    it('keeps rule input focus, caret and scroll when a save notice expires', async () => {
+        vi.useFakeTimers();
+        const wrapper = document.createElement('div');
+        const target = document.createElement('div');
+        wrapper.append(target);
+        document.body.append(wrapper);
+        const runtime = pageRuntime();
+        const dispose = mountChatExporterPage(target, { enabled: true, runtime, exportFile: vi.fn(), setEnabled: vi.fn() });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            button(target, '规则设置').click();
+            button(target, '添加正选规则').click();
+            button(target, '保存规则设置').click();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(target.querySelector('.feature-notice')?.textContent).toContain('聊天导出规则已保存');
+
+            wrapper.scrollTop = 72;
+            const start = target.querySelector('input[placeholder="开始标记"]');
+            start.focus();
+            start.value = '<story>';
+            start.dispatchEvent(new Event('input'));
+            start.setSelectionRange(1, 6);
+
+            await vi.advanceTimersByTimeAsync(4500);
+
+            const nextStart = target.querySelector('input[placeholder="开始标记"]');
+            expect(target.querySelector('.feature-notice')).toBeNull();
+            expect(document.activeElement).toBe(nextStart);
+            expect([nextStart.selectionStart, nextStart.selectionEnd]).toEqual([1, 6]);
+            expect(wrapper.scrollTop).toBe(72);
+        }
+        finally {
+            dispose();
+            vi.useRealTimers();
+            wrapper.remove();
+        }
+    });
 });

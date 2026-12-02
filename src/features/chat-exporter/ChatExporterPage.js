@@ -1,5 +1,6 @@
 import { errorMessage } from '../../kernel/errors.js';
-import { actionButton, callout, h, pagerBar } from '../../ui/dom.js';
+import { actionButton, callout, featureHeader, featureTabs, h, pagerBar } from '../../ui/dom.js';
+import { captureFocus, restoreFocus } from '../../ui/focus-keep.js';
 import { confirmDanger } from '../../ui/confirm.js';
 import { createNoticeController, noticeBanner } from '../../ui/notice.js';
 import { createActionRunner } from '../../ui/run-action.js';
@@ -39,15 +40,18 @@ function statsGrid(plan) {
         h('div', {}, h('span', { text: label }), h('strong', { text: String(value) }))));
 }
 
-function createRuleRow(group, kind, rule, index, render, dirty) {
+function createRuleRow(role, group, kind, rule, index, render, dirty) {
     const rules = group[kind === 'include' ? 'includeRules' : 'excludeRules'];
     const name = kind === 'include' ? '正选' : '反选';
-    const enabled = h('input', { type: 'checkbox', checked: rule.enabled, attrs: { 'aria-label': `启用第 ${index + 1} 条${name}规则` } });
-    const start = h('input', { value: rule.start, placeholder: '开始标记', attrs: { 'aria-label': `第 ${index + 1} 条${name}规则的开始标记` } });
-    const end = h('input', { value: rule.end, placeholder: kind === 'include' ? '结束标记（必填）' : '结束标记（可单独使用）', attrs: { 'aria-label': `第 ${index + 1} 条${name}规则的结束标记` } });
+    const ruleKey = `rule-${role}-${kind}-${rule.id ?? index}`;
+    const enabled = h('input', { type: 'checkbox', checked: rule.enabled, dataset: { control: `${ruleKey}-enabled` }, attrs: { 'aria-label': `启用第 ${index + 1} 条${name}规则` } });
+    const start = h('input', { value: rule.start, placeholder: '开始标记', dataset: { control: `${ruleKey}-start` }, attrs: { 'aria-label': `第 ${index + 1} 条${name}规则的开始标记` } });
+    const end = h('input', { value: rule.end, placeholder: kind === 'include' ? '结束标记（必填）' : '结束标记（可单独使用）', dataset: { control: `${ruleKey}-end` }, attrs: { 'aria-label': `第 ${index + 1} 条${name}规则的结束标记` } });
     enabled.addEventListener('change', () => { rule.enabled = enabled.checked; dirty(); });
     start.addEventListener('input', () => { rule.start = start.value; dirty(); });
+    start.addEventListener('compositionend', () => { rule.start = start.value; dirty(); });
     end.addEventListener('input', () => { rule.end = end.value; dirty(); });
+    end.addEventListener('compositionend', () => { rule.end = end.value; dirty(); });
     return h('div', { className: 'exporter-rule-row' },
         enabled, start, end,
         actionButton('↑', () => {
@@ -57,7 +61,7 @@ function createRuleRow(group, kind, rule, index, render, dirty) {
                 dirty();
                 render();
             }
-        }, { ariaLabel: `上移第 ${index + 1} 条${name}规则`, disabled: index === 0 }),
+        }, { ariaLabel: `上移第 ${index + 1} 条${name}规则`, dataset: { control: `${ruleKey}-up` }, disabled: index === 0 }),
         actionButton('↓', () => {
             if (index + 1 < rules.length) {
                 const [moved] = rules.splice(index, 1);
@@ -65,8 +69,8 @@ function createRuleRow(group, kind, rule, index, render, dirty) {
                 dirty();
                 render();
             }
-        }, { ariaLabel: `下移第 ${index + 1} 条${name}规则`, disabled: index + 1 >= rules.length }),
-        actionButton('删除', () => { rules.splice(index, 1); dirty(); render(); }, { ariaLabel: `删除第 ${index + 1} 条${name}规则` }),
+        }, { ariaLabel: `下移第 ${index + 1} 条${name}规则`, dataset: { control: `${ruleKey}-down` }, disabled: index + 1 >= rules.length }),
+        actionButton('删除', () => { rules.splice(index, 1); dirty(); render(); }, { ariaLabel: `删除第 ${index + 1} 条${name}规则`, dataset: { control: `${ruleKey}-delete` } }),
     );
 }
 
@@ -85,7 +89,17 @@ export function mountChatExporterPage(target, props) {
         exporting: false,
     };
     let disposed = false;
-    const notices = createNoticeController(() => render());
+    let pendingFocus = null;
+    let composing = false;
+    let pendingRender = false;
+    const requestRender = () => {
+        if (composing) {
+            pendingRender = true;
+            return;
+        }
+        render();
+    };
+    const notices = createNoticeController(requestRender);
 
     // 规则与本次导出设置都是未落盘的草稿；离开前必须问一次。
     props.setLeaveGuard?.(unsavedChangesGuard(target.ownerDocument, {
@@ -133,36 +147,38 @@ export function mountChatExporterPage(target, props) {
     }
 
     function renderHeader(root) {
-        const toggle = h('input', { type: 'checkbox', checked: view.enabled });
-        toggle.addEventListener('change', () => {
-            const next = toggle.checked;
-            void run(async () => {
-                await props.setEnabled(next);
-                view.enabled = next;
-                if (next) {
-                    const model = await runtime.refresh();
-                    adoptModel(model, true);
-                }
-                else {
-                    view.rangeIdentity = null;
-                    view.rangeStart = '';
-                    view.rangeEnd = '';
-                }
-            });
-        });
-        root.append(h('header', { className: 'feature-header' },
-            h('div', {},
-                h('p', { className: 'eyebrow', text: '聊天数据' }),
-                h('h2', { text: '聊天导出' }),
-                h('p', { text: '将当前聊天整理为 Markdown 或纯文本文档，不保留原始聊天结构。' }),
-            ),
-            h('label', { className: 'master-toggle' }, toggle, h('span', { text: view.enabled ? '已启用' : '未启用' })),
-        ));
-        root.append(h('nav', { className: 'feature-tabs' }, TABS.map(([id, label]) => actionButton(label, () => {
-            view.tab = id;
-            view.page = 0;
-            render();
-        }, { className: view.tab === id ? 'active' : '' }))));
+        root.append(featureHeader({
+            eyebrow: '聊天数据',
+            title: '聊天导出',
+            description: '将当前聊天整理为 Markdown 或纯文本文档，不保留原始聊天结构。',
+            toggle: {
+                checked: view.enabled,
+                control: 'master',
+                onChange: next => {
+                    void run(async () => {
+                        await props.setEnabled(next);
+                        view.enabled = next;
+                        if (next) {
+                            const model = await runtime.refresh();
+                            adoptModel(model, true);
+                        }
+                        else {
+                            view.rangeIdentity = null;
+                            view.rangeStart = '';
+                            view.rangeEnd = '';
+                        }
+                    });
+                },
+            },
+        }));
+        root.append(featureTabs(TABS, {
+            active: view.tab,
+            onSelect: id => {
+                view.tab = id;
+                view.page = 0;
+                render();
+            },
+        }));
         if (!view.enabled)
             root.append(callout('功能尚未启用。可以先配置规则；启用前不会读取聊天或订阅聊天变化事件。', 'warning'));
         const notice = noticeBanner(notices.current, () => notices.clear(true));
@@ -177,23 +193,24 @@ export function mountChatExporterPage(target, props) {
     }
 
     function renderExportControls(root, model) {
-        const title = h('input', { value: view.title, placeholder: '聊天记录', maxlength: 120 });
+        const title = h('input', { value: view.title, placeholder: '聊天记录', maxlength: 120, dataset: { control: 'export-title' } });
         title.addEventListener('input', () => { view.title = title.value; });
-        const format = h('select', {},
+        title.addEventListener('compositionend', () => { view.title = title.value; });
+        const format = h('select', { dataset: { control: 'export-format' } },
             option('markdown', 'Markdown (.md)', view.draft.format === 'markdown'),
             option('text', '纯文本 (.txt)', view.draft.format === 'text'),
         );
         format.addEventListener('change', () => { view.draft.format = format.value; markDirty(); });
-        const roleFilter = h('select', {},
+        const roleFilter = h('select', { dataset: { control: 'export-role-filter' } },
             option('all', '全部消息', view.draft.roleFilter === 'all'),
             option('assistant', '仅 AI', view.draft.roleFilter === 'assistant'),
             option('user', '仅用户', view.draft.roleFilter === 'user'),
         );
         roleFilter.addEventListener('change', () => { view.draft.roleFilter = roleFilter.value; markDirty(); });
-        const anonymous = h('input', { type: 'checkbox', checked: view.draft.anonymous });
+        const anonymous = h('input', { type: 'checkbox', checked: view.draft.anonymous, dataset: { control: 'export-anonymous' } });
         anonymous.addEventListener('change', () => { view.draft.anonymous = anonymous.checked; markDirty(); });
-        const start = h('input', { className: 'number-input', type: 'number', min: 1, max: model?.items.length || 1, value: view.rangeStart });
-        const end = h('input', { className: 'number-input', type: 'number', min: 1, max: model?.items.length || 1, value: view.rangeEnd });
+        const start = h('input', { className: 'number-input', type: 'number', min: 1, max: model?.items.length || 1, value: view.rangeStart, dataset: { control: 'range-start' } });
+        const end = h('input', { className: 'number-input', type: 'number', min: 1, max: model?.items.length || 1, value: view.rangeEnd, dataset: { control: 'range-end' } });
         start.addEventListener('input', () => { view.rangeStart = start.value; markDirty(); });
         end.addEventListener('input', () => { view.rangeEnd = end.value; markDirty(); });
         root.append(h('section', { className: 'page-section exporter-controls' },
@@ -213,7 +230,7 @@ export function mountChatExporterPage(target, props) {
                         adoptModel(refreshed, true);
                         view.dirty = false;
                     });
-                }, { className: 'secondary', disabled: runtime.state.busy || !view.enabled }),
+                }, { className: 'secondary', dataset: { control: 'refresh-chat' }, disabled: runtime.state.busy || !view.enabled }),
                 actionButton('生成导出预览', () => {
                     void run(async () => {
                         await runtime.saveSettings(structuredClone(view.draft));
@@ -222,7 +239,7 @@ export function mountChatExporterPage(target, props) {
                         view.dirty = false;
                         view.page = 0;
                     });
-                }, { className: 'primary', disabled: runtime.state.busy || !view.enabled || !model?.items.length }),
+                }, { className: 'primary', dataset: { control: 'generate-preview' }, disabled: runtime.state.busy || !view.enabled || !model?.items.length }),
             ),
         ));
     }
@@ -252,7 +269,7 @@ export function mountChatExporterPage(target, props) {
                     }
                     await download(plan.requiresConfirmation, plan);
                 });
-            }, { className: 'primary', disabled: runtime.state.busy || runtime.state.stale || view.dirty || view.exporting }),
+            }, { className: 'primary', dataset: { control: 'save-document' }, disabled: runtime.state.busy || runtime.state.stale || view.dirty || view.exporting }),
         ));
         const pageCount = Math.max(1, Math.ceil(plan.entries.length / PAGE_SIZE));
         view.page = Math.min(view.page, pageCount - 1);
@@ -292,7 +309,7 @@ export function mountChatExporterPage(target, props) {
     function renderRuleGroup(root, role) {
         const group = view.draft[role];
         const label = role === 'assistant' ? 'AI 正文' : '用户正文';
-        const strategy = h('select', {},
+        const strategy = h('select', { dataset: { control: `strategy-${role}` } },
             option('none', '不处理', group.strategy === 'none'),
             option('include', '正选提取', group.strategy === 'include'),
             option('exclude', '反选删除', group.strategy === 'exclude'),
@@ -311,12 +328,12 @@ export function mountChatExporterPage(target, props) {
             const rules = group[kind === 'include' ? 'includeRules' : 'excludeRules'];
             box.append(h('div', { className: 'exporter-rule-bank' },
                 h('header', {}, h('strong', { text: title }), h('small', { text: description })),
-                ...rules.map((rule, index) => createRuleRow(group, kind, rule, index, render, markDirty)),
+                ...rules.map((rule, index) => createRuleRow(role, group, kind, rule, index, render, markDirty)),
                 actionButton(`添加${title}`, () => {
                     rules.push({ id: crypto.randomUUID(), enabled: true, start: '', end: '' });
                     markDirty();
                     render();
-                }, { className: 'secondary' }),
+                }, { className: 'secondary', dataset: { control: `add-rule-${role}-${kind}` } }),
             ));
         }
         root.append(box);
@@ -333,7 +350,7 @@ export function mountChatExporterPage(target, props) {
                     view.dirty = false;
                     notices.show(runtime.state.status, 'success');
                 });
-            }, { className: 'secondary', disabled: runtime.state.busy }),
+            }, { className: 'secondary', dataset: { control: 'copy-cleaner-rules' }, disabled: runtime.state.busy }),
             actionButton('保存规则设置', () => {
                 void run(async () => {
                     await runtime.saveSettings(structuredClone(view.draft));
@@ -341,7 +358,7 @@ export function mountChatExporterPage(target, props) {
                     view.dirty = false;
                     notices.show('聊天导出规则已保存。', 'success');
                 });
-            }, { className: 'primary', disabled: runtime.state.busy }),
+            }, { className: 'primary', dataset: { control: 'save-rules' }, disabled: runtime.state.busy }),
         ));
         renderRuleGroup(section, 'assistant');
         renderRuleGroup(section, 'user');
@@ -351,6 +368,12 @@ export function mountChatExporterPage(target, props) {
     function render() {
         if (disposed)
             return;
+        const captured = captureFocus(target);
+        if (captured)
+            pendingFocus = captured;
+        const canRestore = captured || target.ownerDocument.activeElement === target.ownerDocument.body;
+        const focusSnapshot = canRestore ? pendingFocus : null;
+        const pageScroll = target.parentElement?.scrollTop;
         const root = h('section', { className: 'feature-page chat-exporter-page' });
         renderHeader(root);
         if (view.tab === 'rules')
@@ -358,9 +381,24 @@ export function mountChatExporterPage(target, props) {
         else if (view.enabled)
             renderExport(root);
         target.replaceChildren(root);
+        if (restoreFocus(target, focusSnapshot))
+            pendingFocus = null;
+        if (pageScroll !== undefined)
+            target.parentElement.scrollTop = pageScroll;
     }
 
-    const unsubscribe = runtime.subscribe(render);
+    const onCompositionStart = () => { composing = true; };
+    const onCompositionEnd = () => {
+        composing = false;
+        if (pendingRender) {
+            pendingRender = false;
+            render();
+        }
+    };
+    target.addEventListener('compositionstart', onCompositionStart);
+    target.addEventListener('compositionend', onCompositionEnd);
+
+    const unsubscribe = runtime.subscribe(requestRender);
     render();
     if (view.enabled) {
         void run(async () => {
@@ -371,6 +409,8 @@ export function mountChatExporterPage(target, props) {
     return () => {
         disposed = true;
         notices.dispose();
+        target.removeEventListener('compositionstart', onCompositionStart);
+        target.removeEventListener('compositionend', onCompositionEnd);
         unsubscribe();
         target.replaceChildren();
     };

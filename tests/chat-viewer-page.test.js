@@ -88,4 +88,36 @@ describe('chat viewer page', () => {
         expect(closeWorkbench).not.toHaveBeenCalled();
         dispose();
     });
+
+    it('preserves search input focus, caret and scroll position after running search', async () => {
+        const wrapper = document.createElement('div');
+        const target = document.createElement('div');
+        wrapper.append(target);
+        document.body.append(wrapper);
+        const viewerRuntime = runtime();
+        const dispose = mountChatViewerPage(target, {
+            enabled: true,
+            runtime: viewerRuntime,
+            closeWorkbench: vi.fn(),
+            setEnabled: vi.fn(async () => undefined),
+        });
+        await vi.waitFor(() => expect(target.querySelector('[data-absolute-index]')).not.toBeNull());
+
+        [...target.querySelectorAll('button')].find(button => button.textContent === '正文搜索')?.click();
+        wrapper.scrollTop = 64;
+        const input = target.querySelector('input[aria-label="正文关键词"]');
+        input.focus();
+        input.value = 'alpha';
+        input.dispatchEvent(new Event('input'));
+        input.setSelectionRange(1, 4);
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+
+        await vi.waitFor(() => expect(target.querySelector('mark')?.textContent).toBe('Alpha'));
+        const nextInput = target.querySelector('input[aria-label="正文关键词"]');
+        expect(document.activeElement).toBe(nextInput);
+        expect([nextInput.selectionStart, nextInput.selectionEnd]).toEqual([1, 4]);
+        expect(wrapper.scrollTop).toBe(64);
+        dispose();
+        wrapper.remove();
+    });
 });

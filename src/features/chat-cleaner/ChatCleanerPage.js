@@ -1,4 +1,5 @@
-import { actionButton, callout, h, pagerBar } from '../../ui/dom.js';
+import { actionButton, callout, featureHeader, featureTabs, h, pagerBar } from '../../ui/dom.js';
+import { captureFocus, restoreFocus } from '../../ui/focus-keep.js';
 import { errorMessage } from '../../kernel/errors.js';
 import { createNoticeController, noticeBanner } from '../../ui/notice.js';
 import { confirmDanger } from '../../ui/confirm.js';
@@ -58,7 +59,17 @@ export function mountChatCleanerPage(target, props) {
         previewKeep: null,
     };
     let disposed = false;
-    const notices = createNoticeController(() => render());
+    let pendingFocus = null;
+    let composing = false;
+    let pendingRender = false;
+    const requestRender = () => {
+        if (composing) {
+            pendingRender = true;
+            return;
+        }
+        render();
+    };
+    const notices = createNoticeController(requestRender);
 
     // 规则草稿只在点“保存规则”时落盘；关闭工作台或切功能前必须问一次。
     props.setLeaveGuard?.(unsavedChangesGuard(target.ownerDocument, {
@@ -73,26 +84,28 @@ export function mountChatCleanerPage(target, props) {
     });
 
     function renderHeader(root) {
-        const toggle = h('input', { type: 'checkbox', checked: view.enabled });
-        toggle.addEventListener('change', () => {
-            const next = toggle.checked;
-            void run(async () => {
-                await props.setEnabled(next);
-                view.enabled = next;
-            });
-        });
-        root.append(h('header', { className: 'feature-header' },
-            h('div', {},
-                h('p', { className: 'eyebrow', text: '聊天数据' }),
-                h('h2', { text: '聊天清洗' }),
-                h('p', { text: '永久移除明确匹配区段与原生 reasoning，可选择仅保留当前 swipe。' }),
-            ),
-            h('label', { className: 'master-toggle' }, toggle, h('span', { text: view.enabled ? '已启用' : '未启用' })),
-        ));
-        root.append(h('nav', { className: 'feature-tabs' }, TABS.map(([id, label]) => actionButton(label, () => {
-            view.tab = id;
-            render();
-        }, { className: view.tab === id ? 'active' : '' }))));
+        root.append(featureHeader({
+            eyebrow: '聊天数据',
+            title: '聊天清洗',
+            description: '永久移除明确匹配区段与原生 reasoning，可选择仅保留当前 swipe。',
+            toggle: {
+                checked: view.enabled,
+                control: 'master',
+                onChange: next => {
+                    void run(async () => {
+                        await props.setEnabled(next);
+                        view.enabled = next;
+                    });
+                },
+            },
+        }));
+        root.append(featureTabs(TABS, {
+            active: view.tab,
+            onSelect: id => {
+                view.tab = id;
+                render();
+            },
+        }));
         if (!view.enabled)
             root.append(callout('功能尚未启用。可以先配置规则；启用前不会读取聊天、执行清洗或订阅生成事件。', 'warning'));
         const notice = noticeBanner(notices.current, () => notices.clear(true));
@@ -104,7 +117,7 @@ export function mountChatCleanerPage(target, props) {
 
     function renderManual(root) {
         const section = h('div', { className: 'page-section' });
-        const keep = h('input', { className: 'number-input', type: 'number', min: 0, step: 1, value: view.keep });
+        const keep = h('input', { className: 'number-input', type: 'number', min: 0, step: 1, value: view.keep, dataset: { control: 'manual-keep' } });
         keep.addEventListener('input', () => { view.keep = Number(keep.value); });
         keep.addEventListener('change', render);
         section.append(
@@ -116,7 +129,7 @@ export function mountChatCleanerPage(target, props) {
                     view.expanded = null;
                     view.previewKeep = view.keep;
                 });
-            }, { className: 'primary', disabled: !view.enabled || runtime.state.busy })),
+            }, { className: 'primary', dataset: { control: 'scan-preview' }, disabled: !view.enabled || runtime.state.busy })),
         );
         const plan = runtime.state.currentPlan;
         if (plan) {
@@ -164,7 +177,7 @@ export function mountChatCleanerPage(target, props) {
                         view.previewKeep = null;
                         notices.show(runtime.state.status, result.localMirror ? 'success' : 'warning');
                     });
-                }, { className: 'danger-button', disabled: stale || runtime.state.busy || plan.changes.length === 0 }),
+                }, { className: 'danger-button', dataset: { control: 'commit-clean' }, disabled: stale || runtime.state.busy || plan.changes.length === 0 }),
             ));
             view.page = Math.min(view.page, pageCount - 1);
             const visible = flattened.slice(view.page * PAGE_SIZE, (view.page + 1) * PAGE_SIZE);
@@ -172,7 +185,7 @@ export function mountChatCleanerPage(target, props) {
                 const row = actionButton('', () => {
                     view.expanded = view.expanded === item.key ? null : item.key;
                     render();
-                }, { className: 'preview-row' });
+                }, { className: 'preview-row', dataset: { control: `preview-row:${item.key}` } });
                 row.append(
                     h('span', { text: `楼层 ${item.change.messageIndex} · ${item.swipeIndex === null ? '当前正文/思考' : `swipe ${item.swipeIndex + 1}`}` }),
                     h('b', { text: item.removedSwipes ? `清除 ${item.removedSwipes} 个候选` : `-${item.before.length - item.after.length} 字符` }),
@@ -193,9 +206,9 @@ export function mountChatCleanerPage(target, props) {
 
     function renderRules(root) {
         const section = h('div', { className: 'page-section' });
-        const reasoning = h('input', { type: 'checkbox', checked: view.draft.deleteNativeReasoning });
+        const reasoning = h('input', { type: 'checkbox', checked: view.draft.deleteNativeReasoning, dataset: { control: 'delete-reasoning' } });
         reasoning.addEventListener('change', () => { view.draft.deleteNativeReasoning = reasoning.checked; });
-        const clearSwipes = h('input', { type: 'checkbox', checked: view.draft.clearSwipes });
+        const clearSwipes = h('input', { type: 'checkbox', checked: view.draft.clearSwipes, dataset: { control: 'clear-swipes' } });
         clearSwipes.addEventListener('change', () => { view.draft.clearSwipes = clearSwipes.checked; });
         section.append(h('div', { className: 'feature-action-bar' },
             h('span', { text: '保存正文、reasoning 与候选清洗设置。' }),
@@ -204,14 +217,14 @@ export function mountChatCleanerPage(target, props) {
                     await runtime.saveSettings(structuredClone(view.draft));
                     notices.show('设置已保存。规则变化后，自动清洗将在当前聊天重新建立基线。', 'success');
                 });
-            }, { className: 'primary', disabled: runtime.state.busy })));
+            }, { className: 'primary', dataset: { control: 'save-rules' }, disabled: runtime.state.busy })));
         section.append(
             settingRow('删除原生 reasoning', '按酒馆原生行为清空明文及展示状态，保留 signature、native 与未知字段。', reasoning),
             settingRow('清除其它 swipes（仅保留当前候选）', '默认关闭；适用于手动和自动清洗范围内的 AI/用户楼层，不受正文规则开关影响。永久删除其它候选及其 swipe_info，当前正文保留，编号重置为 0。请先自行备份，插件无法撤销。', clearSwipes),
         );
         for (const groupName of ['assistant', 'user']) {
             const group = view.draft[groupName];
-            const enabled = h('input', { type: 'checkbox', checked: group.enabled });
+            const enabled = h('input', { type: 'checkbox', checked: group.enabled, dataset: { control: `group-${groupName}-enabled` } });
             enabled.addEventListener('change', () => { group.enabled = enabled.checked; });
             const box = h('div', { className: 'rule-group' },
                 h('div', { className: 'rule-heading' },
@@ -221,12 +234,15 @@ export function mountChatCleanerPage(target, props) {
             );
             group.rules.forEach((rule, index) => {
                 const ruleName = groupName === 'assistant' ? 'AI 正文' : '用户正文';
-                const ruleEnabled = h('input', { type: 'checkbox', checked: rule.enabled, attrs: { 'aria-label': `启用第 ${index + 1} 条${ruleName}规则` } });
+                const ruleKey = `rule-${groupName}-${rule.id ?? index}`;
+                const ruleEnabled = h('input', { type: 'checkbox', checked: rule.enabled, dataset: { control: `${ruleKey}-enabled` }, attrs: { 'aria-label': `启用第 ${index + 1} 条${ruleName}规则` } });
                 ruleEnabled.addEventListener('change', () => { rule.enabled = ruleEnabled.checked; });
-                const start = h('input', { value: rule.start, placeholder: '开始标记（可单独使用）', attrs: { 'aria-label': `第 ${index + 1} 条${ruleName}规则的开始标记` } });
+                const start = h('input', { value: rule.start, placeholder: '开始标记（可单独使用）', dataset: { control: `${ruleKey}-start` }, attrs: { 'aria-label': `第 ${index + 1} 条${ruleName}规则的开始标记` } });
                 start.addEventListener('input', () => { rule.start = start.value; });
-                const end = h('input', { value: rule.end, placeholder: '结束标记（可单独使用）', attrs: { 'aria-label': `第 ${index + 1} 条${ruleName}规则的结束标记` } });
+                start.addEventListener('compositionend', () => { rule.start = start.value; });
+                const end = h('input', { value: rule.end, placeholder: '结束标记（可单独使用）', dataset: { control: `${ruleKey}-end` }, attrs: { 'aria-label': `第 ${index + 1} 条${ruleName}规则的结束标记` } });
                 end.addEventListener('input', () => { rule.end = end.value; });
+                end.addEventListener('compositionend', () => { rule.end = end.value; });
                 const row = h('div', { className: 'rule-row' },
                     ruleEnabled, start, end,
                     actionButton('↑', () => {
@@ -235,15 +251,15 @@ export function mountChatCleanerPage(target, props) {
                             group.rules.splice(index - 1, 0, moved);
                             render();
                         }
-                    }, { ariaLabel: `上移第 ${index + 1} 条${ruleName}规则`, disabled: index === 0 }),
+                    }, { ariaLabel: `上移第 ${index + 1} 条${ruleName}规则`, dataset: { control: `${ruleKey}-up` }, disabled: index === 0 }),
                     actionButton('↓', () => {
                         if (index + 1 < group.rules.length) {
                             const [moved] = group.rules.splice(index, 1);
                             group.rules.splice(index + 1, 0, moved);
                             render();
                         }
-                    }, { ariaLabel: `下移第 ${index + 1} 条${ruleName}规则`, disabled: index + 1 >= group.rules.length }),
-                    actionButton('删除', () => { group.rules.splice(index, 1); render(); }, { ariaLabel: `删除第 ${index + 1} 条${ruleName}规则` }),
+                    }, { ariaLabel: `下移第 ${index + 1} 条${ruleName}规则`, dataset: { control: `${ruleKey}-down` }, disabled: index + 1 >= group.rules.length }),
+                    actionButton('删除', () => { group.rules.splice(index, 1); render(); }, { ariaLabel: `删除第 ${index + 1} 条${ruleName}规则`, dataset: { control: `${ruleKey}-delete` } }),
                 );
                 if (!rule.start || !rule.end)
                     row.append(h('small', { className: 'risk', text: '单边规则会删除到正文边界，请仔细预览。' }));
@@ -252,7 +268,7 @@ export function mountChatCleanerPage(target, props) {
             box.append(actionButton('添加字面规则', () => {
                 group.rules.push({ id: crypto.randomUUID(), enabled: true, start: '', end: '' });
                 render();
-            }, { className: 'secondary' }));
+            }, { className: 'secondary', dataset: { control: `add-rule-${groupName}` } }));
             section.append(box);
         }
         root.append(section);
@@ -260,11 +276,11 @@ export function mountChatCleanerPage(target, props) {
 
     function renderAuto(root) {
         const section = h('div', { className: 'page-section' });
-        const enabled = h('input', { type: 'checkbox', checked: view.draft.auto.enabled });
+        const enabled = h('input', { type: 'checkbox', checked: view.draft.auto.enabled, dataset: { control: 'auto-enabled' } });
         enabled.addEventListener('change', () => { view.draft.auto.enabled = enabled.checked; });
-        const keepAssistant = h('input', { className: 'number-input', type: 'number', min: 1, value: view.draft.auto.keepAssistant });
+        const keepAssistant = h('input', { className: 'number-input', type: 'number', min: 1, value: view.draft.auto.keepAssistant, dataset: { control: 'auto-keep-assistant' } });
         keepAssistant.addEventListener('input', () => { view.draft.auto.keepAssistant = Number(keepAssistant.value); });
-        const keepUser = h('input', { className: 'number-input', type: 'number', min: 1, value: view.draft.auto.keepUser });
+        const keepUser = h('input', { className: 'number-input', type: 'number', min: 1, value: view.draft.auto.keepUser, dataset: { control: 'auto-keep-user' } });
         keepUser.addEventListener('input', () => { view.draft.auto.keepUser = Number(keepUser.value); });
         section.append(h('div', { className: 'feature-action-bar' },
             h('span', { text: '保存自动清洗开关与保留数量。' }),
@@ -273,7 +289,7 @@ export function mountChatCleanerPage(target, props) {
                     await runtime.saveSettings(structuredClone(view.draft));
                     notices.show('设置已保存。规则变化后，自动清洗将在当前聊天重新建立基线。', 'success');
                 });
-            }, { className: 'primary', disabled: runtime.state.busy })));
+            }, { className: 'primary', dataset: { control: 'save-auto' }, disabled: runtime.state.busy })));
         section.append(
             settingRow('生成结束后自动增量清洗', '首次运行或规则变化只建立基线，不回扫旧历史。', enabled),
             settingRow('保留最新 AI 消息', '', keepAssistant),
@@ -293,8 +309,8 @@ export function mountChatCleanerPage(target, props) {
                 actionButton('重置当前聊天断点', () => { void run(async () => {
                     const result = await runtime.resetProgress();
                     notices.show(runtime.state.status, result.localMirror ? 'success' : 'warning');
-                }); }, { className: 'secondary' }),
-                actionButton('重置清洗设置', () => { void run(async () => { await runtime.resetSettings(); view.draft = structuredClone(runtime.state.settings); notices.show('聊天清洗设置已重置。', 'success'); }); }, { className: 'secondary' }),
+                }); }, { className: 'secondary', dataset: { control: 'reset-progress' } }),
+                actionButton('重置清洗设置', () => { void run(async () => { await runtime.resetSettings(); view.draft = structuredClone(runtime.state.settings); notices.show('聊天清洗设置已重置。', 'success'); }); }, { className: 'secondary', dataset: { control: 'reset-settings' } }),
             ),
         ));
     }
@@ -302,6 +318,12 @@ export function mountChatCleanerPage(target, props) {
     function render() {
         if (disposed)
             return;
+        const captured = captureFocus(target);
+        if (captured)
+            pendingFocus = captured;
+        const canRestore = captured || target.ownerDocument.activeElement === target.ownerDocument.body;
+        const focusSnapshot = canRestore ? pendingFocus : null;
+        const pageScroll = target.parentElement?.scrollTop;
         const root = h('section', { className: 'feature-page' });
         renderHeader(root);
         if (view.tab === 'manual')
@@ -313,14 +335,31 @@ export function mountChatCleanerPage(target, props) {
         else
             renderStatus(root);
         target.replaceChildren(root);
+        if (restoreFocus(target, focusSnapshot))
+            pendingFocus = null;
+        if (pageScroll !== undefined)
+            target.parentElement.scrollTop = pageScroll;
     }
 
-    const unsubscribe = runtime.subscribe(render);
+    const onCompositionStart = () => { composing = true; };
+    const onCompositionEnd = () => {
+        composing = false;
+        if (pendingRender) {
+            pendingRender = false;
+            render();
+        }
+    };
+    target.addEventListener('compositionstart', onCompositionStart);
+    target.addEventListener('compositionend', onCompositionEnd);
+
+    const unsubscribe = runtime.subscribe(requestRender);
     render();
     void runtime.loadProgress().catch(() => undefined);
     return () => {
         notices.dispose();
         disposed = true;
+        target.removeEventListener('compositionstart', onCompositionStart);
+        target.removeEventListener('compositionend', onCompositionEnd);
         unsubscribe();
         target.replaceChildren();
     };

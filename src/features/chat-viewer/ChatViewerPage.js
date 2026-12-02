@@ -1,4 +1,5 @@
-import { actionButton, callout, h, pagerBar } from '../../ui/dom.js';
+import { actionButton, callout, featureHeader, featureTabs, h, pagerBar } from '../../ui/dom.js';
+import { captureFocus, restoreFocus } from '../../ui/focus-keep.js';
 import { searchField } from '../../ui/search-field.js';
 import { errorMessage } from '../../kernel/errors.js';
 import { createActionRunner } from '../../ui/run-action.js';
@@ -97,7 +98,7 @@ function messageCard(item, view, runtime, props, rerender) {
                 actionButton(expanded ? '收起' : '展开全文', () => {
                     view.expanded = expanded ? null : key;
                     rerender();
-                }, { className: 'secondary', disabled: !item.readable }),
+                }, { className: 'secondary', dataset: { control: `card-expand:${item.absoluteIndex}` }, disabled: !item.readable }),
                 actionButton('跳转', () => {
                     void (async () => {
                         try {
@@ -110,7 +111,7 @@ function messageCard(item, view, runtime, props, rerender) {
                             rerender();
                         }
                     })();
-                }, { className: 'primary', disabled: runtime.state.busy || !item.readable }),
+                }, { className: 'primary', dataset: { control: `card-jump:${item.absoluteIndex}` }, disabled: runtime.state.busy || !item.readable }),
             ),
         ),
         messageBody(item, expanded, query),
@@ -135,6 +136,16 @@ export function mountChatViewerPage(target, props) {
         notice: '',
     };
     let disposed = false;
+    let pendingFocus = null;
+    let composing = false;
+    let pendingRender = false;
+    const requestRender = () => {
+        if (composing) {
+            pendingRender = true;
+            return;
+        }
+        render();
+    };
 
     function adoptModel(model, resetRange = false) {
         const changedChat = view.rangeIdentity !== model.identity.stableId;
@@ -172,31 +183,30 @@ export function mountChatViewerPage(target, props) {
     });
 
     function renderHeader(root) {
-        const toggle = h('input', { type: 'checkbox', checked: view.enabled });
-        toggle.addEventListener('change', () => {
-            const next = toggle.checked;
-            void run(async () => {
-                await props.setEnabled(next);
-                view.enabled = next;
-                if (next) {
-                    const model = await runtime.refresh();
-                    adoptModel(model, true);
-                    applyCurrentView(model);
-                }
-                else {
-                    view.results = [];
-                    view.rangeIdentity = null;
-                }
-            });
-        });
-        root.append(h('header', { className: 'feature-header' },
-            h('div', {},
-                h('p', { className: 'eyebrow', text: '聊天数据' }),
-                h('h2', { text: '聊天查看' }),
-                h('p', { text: '按对话楼层范围查看、搜索并跳转当前聊天。' }),
-            ),
-            h('label', { className: 'master-toggle' }, toggle, h('span', { text: view.enabled ? '已启用' : '未启用' })),
-        ));
+        root.append(featureHeader({
+            eyebrow: '聊天数据',
+            title: '聊天查看',
+            description: '按对话楼层范围查看、搜索并跳转当前聊天。',
+            toggle: {
+                checked: view.enabled,
+                control: 'master',
+                onChange: next => {
+                    void run(async () => {
+                        await props.setEnabled(next);
+                        view.enabled = next;
+                        if (next) {
+                            const model = await runtime.refresh();
+                            adoptModel(model, true);
+                            applyCurrentView(model);
+                        }
+                        else {
+                            view.results = [];
+                            view.rangeIdentity = null;
+                        }
+                    });
+                },
+            },
+        }));
         if (!view.enabled)
             root.append(callout('功能尚未启用。启用后才会读取当前聊天和订阅聊天变化事件。', 'warning'));
         if (view.notice)
@@ -208,17 +218,20 @@ export function mountChatViewerPage(target, props) {
     }
 
     function renderTabs(root) {
-        root.append(h('nav', { className: 'feature-tabs' }, TABS.map(([id, label]) => actionButton(label, () => {
-            view.tab = id;
-            view.page = 0;
-            view.expanded = null;
-            render();
-        }, { className: view.tab === id ? 'active' : '' }))));
+        root.append(featureTabs(TABS, {
+            active: view.tab,
+            onSelect: id => {
+                view.tab = id;
+                view.page = 0;
+                view.expanded = null;
+                render();
+            },
+        }));
     }
 
     function renderRange(root, model) {
-        const start = h('input', { className: 'number-input', type: 'number', min: 1, max: model.items.length, step: 1, value: view.rangeStart, attrs: { 'aria-label': '起始楼层' } });
-        const end = h('input', { className: 'number-input', type: 'number', min: 1, max: model.items.length, step: 1, value: view.rangeEnd, attrs: { 'aria-label': '截止楼层' } });
+        const start = h('input', { className: 'number-input', type: 'number', min: 1, max: model.items.length, step: 1, value: view.rangeStart, dataset: { control: 'range-start' }, attrs: { 'aria-label': '起始楼层' } });
+        const end = h('input', { className: 'number-input', type: 'number', min: 1, max: model.items.length, step: 1, value: view.rangeEnd, dataset: { control: 'range-end' }, attrs: { 'aria-label': '截止楼层' } });
         start.addEventListener('input', () => { view.rangeStart = start.value; });
         end.addEventListener('input', () => { view.rangeEnd = end.value; });
         root.append(h('section', { className: 'viewer-controls' },
@@ -234,7 +247,7 @@ export function mountChatViewerPage(target, props) {
                     view.page = 0;
                     view.expanded = null;
                 });
-            }, { className: 'primary', disabled: runtime.state.busy || model.items.length === 0 }),
+            }, { className: 'primary', dataset: { control: 'apply-range' }, disabled: runtime.state.busy || model.items.length === 0 }),
         ));
     }
 
@@ -242,6 +255,7 @@ export function mountChatViewerPage(target, props) {
         const query = searchField({
             value: view.query,
             className: 'viewer-search-input',
+            dataset: { control: 'search-query' },
             placeholder: '输入正文关键词',
             ariaLabel: '正文关键词',
             onQuery: value => { view.query = value; },
@@ -259,7 +273,7 @@ export function mountChatViewerPage(target, props) {
                     view.page = 0;
                     view.expanded = null;
                 });
-            }, { className: 'primary', dataset: { viewerSearch: '' }, disabled: runtime.state.busy }),
+            }, { className: 'primary', dataset: { viewerSearch: '', control: 'search-submit' }, disabled: runtime.state.busy }),
         ));
     }
 
@@ -289,10 +303,23 @@ export function mountChatViewerPage(target, props) {
     function render() {
         if (disposed)
             return;
+        const captured = captureFocus(target);
+        if (captured)
+            pendingFocus = captured;
+        const canRestore = captured || target.ownerDocument.activeElement === target.ownerDocument.body;
+        const focusSnapshot = canRestore ? pendingFocus : null;
+        const pageScroll = target.parentElement?.scrollTop;
+        const restore = () => {
+            if (restoreFocus(target, focusSnapshot))
+                pendingFocus = null;
+            if (pageScroll !== undefined)
+                target.parentElement.scrollTop = pageScroll;
+        };
         const root = h('section', { className: 'feature-page chat-viewer-page' });
         renderHeader(root);
         if (!view.enabled) {
             target.replaceChildren(root);
+            restore();
             return;
         }
         const model = runtime.state.model;
@@ -304,11 +331,12 @@ export function mountChatViewerPage(target, props) {
                     adoptModel(refreshed);
                     applyCurrentView(refreshed);
                 });
-            }, { className: 'secondary', disabled: runtime.state.busy }),
+            }, { className: 'secondary', dataset: { control: 'refresh-chat' }, disabled: runtime.state.busy }),
         ));
         if (!model) {
             root.append(callout(runtime.state.busy ? '正在读取当前聊天……' : '尚未读取当前聊天。'));
             target.replaceChildren(root);
+            restore();
             return;
         }
         root.append(stats(model));
@@ -321,9 +349,21 @@ export function mountChatViewerPage(target, props) {
             renderSearch(root);
         renderResults(root);
         target.replaceChildren(root);
+        restore();
     }
 
-    const unsubscribe = runtime.subscribe(render);
+    const onCompositionStart = () => { composing = true; };
+    const onCompositionEnd = () => {
+        composing = false;
+        if (pendingRender) {
+            pendingRender = false;
+            render();
+        }
+    };
+    target.addEventListener('compositionstart', onCompositionStart);
+    target.addEventListener('compositionend', onCompositionEnd);
+
+    const unsubscribe = runtime.subscribe(requestRender);
     render();
     if (view.enabled) {
         void run(async () => {
@@ -334,6 +374,8 @@ export function mountChatViewerPage(target, props) {
     }
     return () => {
         disposed = true;
+        target.removeEventListener('compositionstart', onCompositionStart);
+        target.removeEventListener('compositionend', onCompositionEnd);
         unsubscribe();
         target.replaceChildren();
     };
