@@ -313,6 +313,7 @@ export function mountChatExporterPage(target, props) {
             option('none', '不处理', group.strategy === 'none'),
             option('include', '正选提取', group.strategy === 'include'),
             option('exclude', '反选删除', group.strategy === 'exclude'),
+            option('combined', '组合处理（先反选后正选）', group.strategy === 'combined'),
         );
         strategy.addEventListener('change', () => { group.strategy = strategy.value; markDirty(); });
         const box = h('section', { className: 'exporter-role-group' },
@@ -322,7 +323,7 @@ export function mountChatExporterPage(target, props) {
             ),
         );
         for (const [kind, title, description] of [
-            ['include', '正选规则', '只保留完整标记内部；开始和结束标记都必填。'],
+            ['include', '正选规则', '只保留完整标记内部；开始和结束标记都必填。组合处理会移除内部完整的正选标记。'],
             ['exclude', '反选规则', '删除标记及其内部；允许单边标记。'],
         ]) {
             const rules = group[kind === 'include' ? 'includeRules' : 'excludeRules'];
