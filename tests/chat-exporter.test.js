@@ -140,3 +140,37 @@ describe('chat export plan and serializers', () => {
         expect(() => buildChatExportPlan({ identity, messages: [assistant('x')] }, settings, { start: 1, end: 1 })).toThrow(/没有可导出/);
     });
 });
+
+describe('combined export rules', () => {
+    it('excludes b then extracts a and removes paired nested c markers without changing whitespace', () => {
+        const settings = createDefaultExportSettings();
+        settings.assistant.strategy = 'combined';
+        settings.assistant.includeRules = [rule('a', '<a>', '</a>'), rule('c', '<c>', '</c>')];
+        settings.assistant.excludeRules = [rule('b', '<b>', '</b>')];
+        const source = '<a>content     <b>speechb</b> <c> speechc</c>                   </a>';
+        const plan = buildChatExportPlan({ identity, messages: [assistant(source)] }, settings, { start: 1, end: 1 });
+        expect(plan.items[0].text).toBe('content       speechc                   ');
+        expect(plan.warnings).toEqual([]);
+        expect(plan.sourceItems[0].text).toBe(source);
+    });
+
+    it('preserves unmatched nested markers, warns, and skips missing positive selections', () => {
+        const settings = createDefaultExportSettings();
+        settings.assistant.strategy = 'combined';
+        settings.assistant.includeRules = [rule('a', '<a>', '</a>'), rule('c', '<c>', '</c>')];
+        const plan = buildChatExportPlan({ identity, messages: [assistant('<a>keep <c>unfinished</a>'), assistant('missing')] }, settings, { start: 1, end: 2 });
+        expect(plan.items[0].text).toBe('keep <c>unfinished');
+        expect(plan.entries[1].skipReason).toBe('include-no-match');
+        expect(plan.warnings.map(w => w.kind)).toEqual(['unmatched', 'include-no-match']);
+        expect(plan.requiresConfirmation).toBe(true);
+    });
+
+    it('supports exclusion alone and rejects a combined strategy with no active rules', () => {
+        const settings = createDefaultExportSettings();
+        settings.assistant.strategy = 'combined';
+        expect(() => buildChatExportPlan({ identity, messages: [assistant('text')] }, settings, { start: 1, end: 1 })).toThrow(/没有启用规则/);
+        settings.assistant.excludeRules = [rule('b', '<b>', '</b>')];
+        const plan = buildChatExportPlan({ identity, messages: [assistant('before<b>hidden</b>after')] }, settings, { start: 1, end: 1 });
+        expect(plan.items[0].text).toBe('beforeafter');
+    });
+});
