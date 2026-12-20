@@ -123,7 +123,7 @@ describe('model settings failure instrumentation', () => {
         expect(logger.protectValues).toHaveBeenCalledTimes(2);
     });
 
-    it('silently probes JSON capability for missing presets after a successful save and records the result', async () => {
+    it('does not probe JSON capability on save and only probes through the explicit action', async () => {
         const host = { globalGet: vi.fn(async () => undefined), globalSet: vi.fn() };
         const logger = mockLogger();
         const capabilities = {
@@ -137,11 +137,40 @@ describe('model settings failure instrumentation', () => {
         const settings = { schemaVersion: 1, activePresetId: 'p1', presets: [preset(), preset({ id: 'p2', model: 'model-b' })] };
         await runtime.load();
         await runtime.save(settings);
-        await vi.waitFor(() => expect(logger.scopedLog.info).toHaveBeenCalledWith('capability.probed', expect.objectContaining({ data: { presetId: 'p2', format: 'plain' } })));
+        expect(probeCapability).not.toHaveBeenCalled();
+        expect(capabilities.formatFor).not.toHaveBeenCalled();
+        expect(await runtime.probeCapability(settings.presets[1])).toBe('plain');
         expect(probeCapability).toHaveBeenCalledTimes(1);
         expect(probeCapability.mock.calls[0][1].id).toBe('p2');
-        expect(capabilities.formatFor).toHaveBeenCalledWith(expect.objectContaining({ id: 'p2', model: 'model-b' }));
         expect(capabilities.record).toHaveBeenCalledWith(expect.objectContaining({ id: 'p2', model: 'model-b' }), 'plain');
+        expect(logger.scopedLog.info).toHaveBeenCalledWith('capability.probed', expect.objectContaining({ data: { presetId: 'p2', format: 'plain' } }));
+        expect(await runtime.probeCapability(preset({ protocol: 'systemone' }))).toBeNull();
+        expect(probeCapability).toHaveBeenCalledTimes(1);
+    });
+
+    it('exposes structured preset issues on save failure without touching storage', async () => {
+        const { host, logger, runtime } = makeRuntime();
+        await runtime.load();
+        const invalid = { schemaVersion: 1, activePresetId: 'p1', presets: [preset(), preset({ id: 'p2', name: 'Second', apiUrl: 'not-a-url' })] };
+        await expect(runtime.save(invalid)).rejects.toMatchObject({ code: 'INVALID_SCHEMA' });
+        expect(host.globalSet).not.toHaveBeenCalled();
+        expect(runtime.state.issues).toEqual([expect.objectContaining({ presetIndex: 1, presetId: 'p2', field: 'apiUrl' })]);
+        expect(runtime.state.error).toContain('模型预设 2');
+        expect(logger.scopedLog.fail).toHaveBeenCalledWith('presets.save_failed', 'presets.save', expect.any(Error), { includeError: false });
+    });
+
+    it('trims pasted API key whitespace before persisting and rejects internal whitespace', async () => {
+        const { host, runtime } = makeRuntime();
+        host.globalGet.mockResolvedValue(undefined);
+        await runtime.load();
+        await runtime.save({ schemaVersion: 1, activePresetId: 'p1', presets: [preset({ apiKey: '  sk-trimmed\n' })] });
+        expect(host.globalSet).toHaveBeenCalledWith('llm-presets-v1', expect.objectContaining({
+            presets: [expect.objectContaining({ apiKey: 'sk-trimmed' })],
+        }));
+        host.globalSet.mockClear();
+        await expect(runtime.save({ schemaVersion: 1, activePresetId: 'p1', presets: [preset({ apiKey: 'sk-a\nb' })] })).rejects.toMatchObject({ code: 'INVALID_SCHEMA' });
+        expect(runtime.state.issues).toEqual([expect.objectContaining({ presetIndex: 0, field: 'apiKey' })]);
+        expect(host.globalSet).not.toHaveBeenCalled();
     });
 
     it('prunes edited or removed capability entries on save and clears them on reset', async () => {
@@ -175,30 +204,35 @@ describe('model settings failure instrumentation', () => {
         const runtime = new ModelSettingsRuntime(host, logger, { capabilities, probeCapability });
         await runtime.load();
         await runtime.save({ schemaVersion: 1, activePresetId: 'p1', presets: [preset({ model: 'model-a' })] });
+        const first = runtime.probeCapability(preset({ model: 'model-a' }));
         await vi.waitFor(() => expect(probeCapability).toHaveBeenCalledTimes(1));
         await runtime.save({ schemaVersion: 1, activePresetId: 'p1', presets: [preset({ model: 'model-b' })] });
-        await vi.waitFor(() => expect(probeCapability).toHaveBeenCalledTimes(2));
         pending[0]({ format: 'plain', checkedAt: Date.now() });
-        await Promise.resolve();
+        expect(await first).toBe('plain');
         await Promise.resolve();
         expect(capabilities.record).not.toHaveBeenCalled();
+        const second = runtime.probeCapability(preset({ model: 'model-b' }));
+        await vi.waitFor(() => expect(probeCapability).toHaveBeenCalledTimes(2));
         pending[1]({ format: 'json_object', checkedAt: Date.now() });
-        await vi.waitFor(() => expect(capabilities.record).toHaveBeenCalledOnce());
+        expect(await second).toBe('json_object');
+        expect(capabilities.record).toHaveBeenCalledOnce();
         expect(capabilities.record).toHaveBeenCalledWith(expect.objectContaining({ id: 'p1', model: 'model-b' }), 'json_object');
     });
 
-    it('keeps probing failures silent without touching the save result or logging sensitive details', async () => {
+    it('keeps explicit probe failures silent in the UI and logs only the safe error kind', async () => {
         const host = { globalGet: vi.fn(async () => undefined), globalSet: vi.fn() };
         const logger = mockLogger();
-        const probeCapability = vi.fn(async () => { throw new Error(`连接 ${preset().apiUrl} 失败`); });
+        const probeCapability = vi.fn(async () => { throw new Error(`连接 ${preset().apiUrl} 失败 ${preset().apiKey}`); });
         const runtime = new ModelSettingsRuntime(host, logger, {
             capabilities: { formatFor: vi.fn(async () => null), record: vi.fn() },
             probeCapability,
         });
         await runtime.load();
         await runtime.save({ schemaVersion: 1, activePresetId: 'p1', presets: [preset()] });
-        await vi.waitFor(() => expect(logger.scopedLog.warn).toHaveBeenCalledWith('capability.probe_failed', expect.objectContaining({ data: { presetId: 'p1', kind: 'Error' } })));
+        expect(await runtime.probeCapability(preset())).toBeNull();
+        expect(logger.scopedLog.warn).toHaveBeenCalledWith('capability.probe_failed', expect.objectContaining({ data: { presetId: 'p1', kind: 'Error' } }));
         expect(logger.scopedLog.warn.mock.calls[0][1].data).not.toHaveProperty('error');
+        expect(JSON.stringify(logger.scopedLog.warn.mock.calls)).not.toMatch(/api\.example|sk-top-secret/);
     });
 
     it('never writes preset names, urls, models, keys, or unknown error bodies into real log events', async () => {

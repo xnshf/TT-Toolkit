@@ -4,6 +4,18 @@ import { fetchOpenAiCompatibleModels } from '../../kernel/llm-models.js';
 import { listDecisionModels } from '../../kernel/decision-model.js';
 import { createDefaultLlmPresetSettings, LlmPresetStore, parseLlmPresetSettings } from '../../kernel/llm-presets.js';
 
+function presetIssues(error) {
+    const raw = error instanceof ToolkitError && Array.isArray(error.context?.issues) ? error.context.issues : [];
+    return raw
+        .filter(item => item && typeof item === 'object' && typeof item.message === 'string' && item.message)
+        .map(item => ({
+            presetIndex: Number.isInteger(item.presetIndex) ? item.presetIndex : null,
+            presetId: typeof item.presetId === 'string' ? item.presetId : null,
+            field: typeof item.field === 'string' ? item.field : 'preset',
+            message: item.message,
+        }));
+}
+
 export class ModelSettingsRuntime {
     constructor(host, logger, options = {}) {
         this.host = host;
@@ -20,6 +32,7 @@ export class ModelSettingsRuntime {
             loaded: false,
             status: '',
             error: '',
+            issues: [],
             damaged: false,
         };
         this.state = this.mutable;
@@ -47,6 +60,7 @@ export class ModelSettingsRuntime {
         this.mutable.loaded = false;
         this.mutable.status = '';
         this.mutable.error = '';
+        this.mutable.issues = [];
         this.notify();
         try {
             const settings = await this.store.load();
@@ -57,6 +71,7 @@ export class ModelSettingsRuntime {
         }
         catch (error) {
             this.mutable.damaged = error instanceof ToolkitError && ['INVALID_SCHEMA', 'UNSUPPORTED_SCHEMA'].includes(error.code);
+            this.mutable.issues = [];
             this.mutable.error = this.state.damaged
                 ? '模型预设格式无法读取。可重新加载，或确认重置损坏的预设。'
                 : '未能加载模型预设，未修改已保存的预设。请重新加载后再编辑。';
@@ -91,13 +106,13 @@ export class ModelSettingsRuntime {
             this.mutable.loaded = true;
             this.mutable.status = reset ? '模型预设已重置；原预设及访问密钥已清除。' : '模型预设已保存。';
             this.mutable.error = '';
+            this.mutable.issues = [];
             this.mutable.damaged = false;
             await this.cleanupCapabilities(saved, reset);
-            if (!reset)
-                void this.probeMissingCapabilities(saved).catch(() => undefined);
         }
         catch (error) {
             this.mutable.error = errorMessage(error);
+            this.mutable.issues = presetIssues(error);
             this.log.fail('presets.save_failed', 'presets.save', error, { includeError: false });
             throw error;
         }
@@ -124,30 +139,29 @@ export class ModelSettingsRuntime {
         }
     }
 
-    async probeMissingCapabilities(settings) {
-        for (const preset of settings.presets) {
-            if (preset.protocol === 'systemone')
-                continue;
-            try {
-                const known = await this.capabilities.formatFor(preset);
-                if (known)
-                    continue;
-                const result = await this.probeCapabilityRequest(this.host, structuredClone(preset));
-                if (result) {
-                    const current = this.mutable.settings.presets.find(item => item.id === preset.id
-                        && item.protocol !== 'systemone' && item.apiUrl === preset.apiUrl
-                        && item.model === preset.model && item.apiKey === preset.apiKey);
-                    if (!current)
-                        continue;
-                    await this.capabilities.record(current, result.format);
-                    this.log.info('capability.probed', { data: { presetId: preset.id, format: result.format } });
-                }
-            }
-            catch (error) {
-                this.log.warn('capability.probe_failed', {
-                    data: { presetId: preset.id, ...errorKind(error) },
-                });
-            }
+    async probeCapability(preset) {
+        if (!preset || preset.protocol === 'systemone')
+            return null;
+        const draft = structuredClone(preset);
+        this.logger.protectValues(draft);
+        try {
+            const result = await this.probeCapabilityRequest(this.host, draft);
+            if (!result)
+                return null;
+            const current = this.mutable.settings.presets.find(item => item.id === draft.id
+                && item.protocol !== 'systemone' && item.apiUrl === draft.apiUrl
+                && item.model === draft.model && item.apiKey === draft.apiKey);
+            if (!current)
+                return result.format;
+            await this.capabilities.record(current, result.format);
+            this.log.info('capability.probed', { data: { presetId: draft.id, format: result.format } });
+            return result.format;
+        }
+        catch (error) {
+            this.log.warn('capability.probe_failed', {
+                data: { presetId: draft.id, ...errorKind(error) },
+            });
+            return null;
         }
     }
 

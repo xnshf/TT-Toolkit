@@ -57,6 +57,14 @@ describe('System One decision service', () => {
         expect(fetch).not.toHaveBeenCalled();
     });
 
+    it.each(['sk-private\n', ' sk-private', 'sk-private x', 'sk-\u0007private'])('rejects API keys with whitespace or control characters before transport: %#', async apiKey => {
+        const fetch = vi.fn();
+        const { service: model } = service(fetch, { presets: { active: async () => preset({ apiKey }) } });
+        await expect(model.evaluate(input())).rejects.toMatchObject({ code: 'DECISION_PRESET_INVALID' });
+        await expect(listDecisionModels(preset({ apiKey }), { fetch })).rejects.toMatchObject({ code: 'DECISION_PRESET_INVALID' });
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
     it('rejects cycles and sanitizes preset loader exceptions', async () => {
         const state = {}; state.self = state;
         await expect(service(vi.fn()).service.evaluate(input({ state }))).rejects.toMatchObject({ code: 'DECISION_INPUT_INVALID' });

@@ -9,5 +9,15 @@
 .model-settings-actions { position: sticky; top: 0; z-index: 3; padding: 10px 14px; border: 1px solid var(--ttk-border); border-radius: var(--ttk-radius-md); background: color-mix(in srgb, var(--ttk-panel) 94%, transparent); backdrop-filter: blur(8px); box-shadow: var(--ttk-shadow-sm); flex-wrap: wrap; }
 .key-control { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 6px; }
 .model-control { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 6px; }
+.model-preset-issues, .model-preset-status, .model-probe-row { grid-column: 1/-1; }
+.model-field-error { color: var(--ttk-danger); font-size: 12px; line-height: 1.45; }
+.model-preset-issues { display: grid; gap: 4px; }
+.model-field-error { margin: 0; }
+.model-preset-card input[aria-invalid="true"], .model-preset-card select[aria-invalid="true"] { border-color: var(--ttk-danger); }
+.model-preset-status:empty { display: none; }
+.model-probe-row { display: flex; }
+.model-save-state { align-self: center; color: var(--ttk-muted); font-size: 12.5px; }
+.model-save-state.dirty { color: var(--ttk-text); font-weight: 600; }
+.model-save-state[hidden] { display: none; }
 @container ttk-content (max-width:520px) { .model-control { grid-template-columns: minmax(0,1fr) auto; }.model-control input { grid-column: 1/-1; } }
 @container ttk-content (max-width:620px) { .model-preset-card { grid-template-columns: minmax(0,1fr); }.model-preset-heading { grid-column: 1; } }

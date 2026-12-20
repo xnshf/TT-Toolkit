@@ -49,9 +49,12 @@ export function parseDecisionResponseJson(text) {
 }
 
 function validatePreset(preset, needsModel) {
-    if (!record(preset) || typeof preset.apiKey !== 'string'
-        || (needsModel && (typeof preset.model !== 'string' || !preset.model.trim())))
+    if (!record(preset))
         throw failure('DECISION_PRESET_INVALID', 'preset');
+    if (typeof preset.apiKey !== 'string' || /[\s\u0000-\u001f\u007f]/.test(preset.apiKey))
+        throw failure('DECISION_PRESET_INVALID', 'preset', 'apiKey', 'string without whitespace or control characters');
+    if (needsModel && (typeof preset.model !== 'string' || !preset.model.trim()))
+        throw failure('DECISION_PRESET_INVALID', 'preset', 'model', 'nonempty model string');
     if (preset.protocol !== 'systemone')
         throw failure('DECISION_PROTOCOL_MISMATCH', 'preset', 'protocol', 'systemone');
     try {

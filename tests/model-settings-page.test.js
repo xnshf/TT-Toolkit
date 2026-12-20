@@ -9,6 +9,7 @@ function runtime() {
             activePresetId: 'one',
             presets: [{ id: 'one', name: 'Primary', apiUrl: 'https://api.example.invalid/v1', model: 'model-a', apiKey: 'secret-key' }],
         },
+        issues: [],
         busy: false,
         loaded: true,
         status: '',
@@ -22,8 +23,14 @@ function runtime() {
         save: vi.fn(async value => { state.settings = structuredClone(value); }),
         fetchModels: vi.fn(async () => ['model-b', 'model-a']),
         testConnection: vi.fn(async () => ({ modelCount: 2 })),
-        reset: vi.fn(async () => { state.settings = { schemaVersion: 1, activePresetId: null, presets: [] }; state.damaged = false; state.loaded = true; state.error = ''; }),
+        probeCapability: vi.fn(async () => 'json_object'),
+        reset: vi.fn(async () => { state.settings = { schemaVersion: 1, activePresetId: null, presets: [] }; state.damaged = false; state.loaded = true; state.error = ''; state.issues = []; }),
     };
+}
+
+function mockLogger() {
+    const scopedLog = { fail: vi.fn(), info: vi.fn(), warn: vi.fn() };
+    return { protectValues: vi.fn(), scoped: vi.fn(() => scopedLog), scopedLog };
 }
 
 describe('model settings page', () => {
@@ -162,6 +169,168 @@ describe('model settings page', () => {
         // 取消则留在当前页面，不猜测草稿状态。
         [...document.querySelectorAll('dialog button')].find(node => node.textContent === '取消').click();
         await expect(asking).resolves.toBe(false);
+        dispose();
+    });
+
+    it('retargets the API URL when switching protocols so saved URLs stay usable', async () => {
+        const target = document.createElement('div');
+        const modelRuntime = runtime();
+        modelRuntime.state.settings.presets[0].protocol = 'openai';
+        modelRuntime.state.settings.presets[0].apiUrl = 'https://api.example.invalid/v1/chat/completions';
+        mountModelSettingsPage(target, { runtime: modelRuntime });
+        await Promise.resolve();
+        const protocol = target.querySelector('select[aria-label="服务协议"]');
+        protocol.value = 'systemone';
+        protocol.dispatchEvent(new Event('change'));
+        expect(target.querySelector('input[data-control="preset-one-url"]').value).toBe('https://api.example.invalid/v1');
+        const nextProtocol = target.querySelector('select[aria-label="服务协议"]');
+        nextProtocol.value = 'openai';
+        nextProtocol.dispatchEvent(new Event('change'));
+        expect(target.querySelector('input[data-control="preset-one-url"]').value).toBe('https://api.example.invalid/v1');
+    });
+
+    it('keeps per-card feedback isolated when concurrent actions finish', async () => {
+        const target = document.createElement('div');
+        const modelRuntime = runtime();
+        modelRuntime.state.settings.presets.push({
+            id: 'two', name: 'Secondary', protocol: 'openai', apiUrl: 'https://second.example.invalid/v1', model: 'model-2', apiKey: 'key-2',
+        });
+        let failOne;
+        let succeedTwo;
+        modelRuntime.testConnection = vi.fn(preset => new Promise((resolve, reject) => {
+            if (preset.id === 'one')
+                failOne = () => reject(new Error('第一张卡连接失败'));
+            else
+                succeedTwo = () => resolve({ modelCount: 3 });
+        }));
+        const dispose = mountModelSettingsPage(target, { runtime: modelRuntime });
+        await Promise.resolve();
+        const cards = [...target.querySelectorAll('.model-preset-card')];
+        cards[0].querySelector('button[data-control="preset-one-test"]').click();
+        cards[1].querySelector('button[data-control="preset-two-test"]').click();
+        failOne();
+        succeedTwo();
+        await vi.waitFor(() => {
+            const nextCards = target.querySelectorAll('.model-preset-card');
+            expect(nextCards[0].querySelector('.model-preset-status').textContent).toContain('第一张卡连接失败');
+            expect(nextCards[1].querySelector('.model-preset-status').textContent).toContain('连接成功；服务端返回 3 个模型');
+        });
+        expect(target.querySelector('.feature-page > .callout.danger')).toBeNull();
+        dispose();
+    });
+
+    it('renders save validation issues on the matching card through a single error channel', async () => {
+        const target = document.createElement('div');
+        const host = {
+            globalGet: vi.fn(async () => ({
+                schemaVersion: 1,
+                activePresetId: 'one',
+                presets: [
+                    { id: 'one', name: 'Primary', protocol: 'openai', apiUrl: 'https://api.example.invalid/v1', model: 'model-a', apiKey: 'secret-key' },
+                    { id: 'two', name: 'Second', protocol: 'openai', apiUrl: 'https://second.example.invalid/v1', model: 'model-b', apiKey: 'key-2' },
+                ],
+            })),
+            globalSet: vi.fn(),
+        };
+        const logger = mockLogger();
+        const modelRuntime = new ModelSettingsRuntime(host, logger, {
+            capabilities: { formatFor: vi.fn(async () => 'strict'), prune: vi.fn(), clear: vi.fn() },
+            probeCapability: vi.fn(),
+        });
+        const dispose = mountModelSettingsPage(target, { runtime: modelRuntime });
+        await vi.waitFor(() => expect(target.querySelectorAll('.model-preset-card')).toHaveLength(2));
+        const url = target.querySelector('input[data-control="preset-two-url"]');
+        url.value = '';
+        url.dispatchEvent(new Event('input'));
+        [...target.querySelectorAll('button')].find(node => node.textContent === '保存模型预设').click();
+        await vi.waitFor(() => expect(target.querySelectorAll('.model-field-error')).toHaveLength(1));
+        expect(host.globalSet).not.toHaveBeenCalled();
+        const cards = target.querySelectorAll('.model-preset-card');
+        expect(cards[0].querySelector('.model-field-error')).toBeNull();
+        expect(cards[1].querySelector('.model-field-error').textContent).toContain('模型 API URL 无效');
+        expect(cards[1].querySelector('input[data-control="preset-two-url"]').getAttribute('aria-invalid')).toBe('true');
+        expect(target.textContent.match(/模型 API URL 无效/g) ?? []).toHaveLength(1);
+        dispose();
+    });
+
+    it('requires confirmation before deleting a preset and gives actionable reset backup guidance', async () => {
+        const target = document.createElement('div');
+        const modelRuntime = runtime();
+        const dispose = mountModelSettingsPage(target, { runtime: modelRuntime });
+        await Promise.resolve();
+        const button = text => [...target.querySelectorAll('button')].find(node => node.textContent === text);
+        button('删除').click();
+        await vi.waitFor(() => expect(document.querySelector('dialog[open]')).not.toBeNull());
+        expect(document.querySelector('dialog').textContent).toContain('访问密钥没有副本');
+        [...document.querySelectorAll('dialog button')].find(node => node.textContent === '取消').click();
+        expect(target.querySelectorAll('.model-preset-card')).toHaveLength(1);
+        button('删除').click();
+        await vi.waitFor(() => expect(document.querySelector('dialog[open]')).not.toBeNull());
+        [...document.querySelectorAll('dialog button')].find(node => node.textContent === '删除预设').click();
+        await vi.waitFor(() => expect(target.querySelectorAll('.model-preset-card')).toHaveLength(0));
+        button('重置模型预设').click();
+        expect(target.textContent).toContain('抄录');
+        expect(target.textContent).toContain('不导出访问密钥');
+        dispose();
+    });
+
+    it('marks unsaved changes and stops showing the saved banner while editing', async () => {
+        const target = document.createElement('div');
+        const modelRuntime = runtime();
+        modelRuntime.state.status = '模型预设已保存。';
+        const dispose = mountModelSettingsPage(target, { runtime: modelRuntime });
+        await Promise.resolve();
+        expect(target.querySelector('.model-save-state').textContent).toBe('模型预设已保存。');
+        const name = target.querySelector('input[data-control="preset-one-name"]');
+        name.value = 'Renamed';
+        name.dispatchEvent(new Event('input'));
+        expect(target.querySelector('.model-save-state').textContent).toBe('有未保存的更改');
+        expect(target.querySelector('.model-save-state').textContent).not.toContain('已保存');
+        dispose();
+    });
+
+    it('only probes JSON capability after an explicit confirmed action', async () => {
+        const target = document.createElement('div');
+        const modelRuntime = runtime();
+        const dispose = mountModelSettingsPage(target, { runtime: modelRuntime });
+        await Promise.resolve();
+        [...target.querySelectorAll('button')].find(node => node.textContent === '保存模型预设').click();
+        await vi.waitFor(() => expect(modelRuntime.save).toHaveBeenCalledOnce());
+        expect(modelRuntime.probeCapability).not.toHaveBeenCalled();
+        [...target.querySelectorAll('button')].find(node => node.textContent === '检测 JSON 能力').click();
+        await vi.waitFor(() => expect(document.querySelector('dialog[open]')).not.toBeNull());
+        expect(document.querySelector('dialog').textContent).toContain('最多 3 次');
+        [...document.querySelectorAll('dialog button')].find(node => node.textContent === '开始检测').click();
+        await vi.waitFor(() => expect(modelRuntime.probeCapability).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(target.querySelector('.model-preset-status').textContent).toContain('JSON object'));
+        dispose();
+    });
+
+    it('preserves the edited draft and shows one failure message when saving fails', async () => {
+        const target = document.createElement('div');
+        const host = {
+            globalGet: vi.fn(async () => ({
+                schemaVersion: 1,
+                activePresetId: 'one',
+                presets: [{ id: 'one', name: 'Primary', protocol: 'openai', apiUrl: 'https://api.example.invalid/v1', model: 'model-a', apiKey: 'secret-key' }],
+            })),
+            globalSet: vi.fn(async () => { throw new Error('磁盘写入失败'); }),
+        };
+        const logger = mockLogger();
+        const modelRuntime = new ModelSettingsRuntime(host, logger, {
+            capabilities: { prune: vi.fn(), clear: vi.fn() },
+            probeCapability: vi.fn(),
+        });
+        const dispose = mountModelSettingsPage(target, { runtime: modelRuntime });
+        await vi.waitFor(() => expect(target.querySelector('.model-preset-card')).not.toBeNull());
+        const name = target.querySelector('input[data-control="preset-one-name"]');
+        name.value = 'Edited';
+        name.dispatchEvent(new Event('input'));
+        [...target.querySelectorAll('button')].find(node => node.textContent === '保存模型预设').click();
+        await vi.waitFor(() => expect(target.textContent).toContain('磁盘写入失败'));
+        expect(target.textContent.match(/磁盘写入失败/g) ?? []).toHaveLength(1);
+        expect(target.querySelector('input[data-control="preset-one-name"]').value).toBe('Edited');
+        expect(target.querySelector('.model-save-state').textContent).toBe('有未保存的更改');
         dispose();
     });
 

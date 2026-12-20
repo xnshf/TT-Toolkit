@@ -75,6 +75,37 @@ export class LlmTaskService {
         return formatIndex;
     }
 
+    async initialFormatIndex(preset, deadline, timeoutMs, signal) {
+        if (signal?.aborted)
+            throw new ToolkitError('LLM_TASK_CANCELLED', '模型任务已取消。');
+        const remaining = deadline - performance.now();
+        if (remaining <= 0)
+            throw new ToolkitError('LLM_TASK_TIMEOUT', `模型任务在 ${timeoutMs}ms 后超时。`);
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            let timer;
+            const finish = (callback, value) => {
+                if (settled)
+                    return;
+                settled = true;
+                clearTimeout(timer);
+                signal?.removeEventListener('abort', onAbort);
+                callback(value);
+            };
+            const onAbort = () => finish(reject, new ToolkitError('LLM_TASK_CANCELLED', '模型任务已取消。'));
+            timer = setTimeout(() => finish(reject, new ToolkitError('LLM_TASK_TIMEOUT', `模型任务在 ${timeoutMs}ms 后超时。`)), remaining);
+            signal?.addEventListener('abort', onAbort, { once: true });
+            if (signal?.aborted) {
+                onAbort();
+                return;
+            }
+            Promise.resolve().then(() => this.startFormatIndex(preset)).then(
+                value => finish(resolve, value),
+                error => finish(reject, error),
+            );
+        });
+    }
+
     async execute(input) {
         const task = requirePlainObject(input, '模型任务');
         const taskId = String(task.taskId ?? '').trim();
@@ -85,8 +116,18 @@ export class LlmTaskService {
         const attemptTimeoutMs = Number(task.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS);
         if (!taskId || !prompt || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
             throw new ToolkitError('LLM_TASK_INVALID', '模型任务缺少 taskId、prompt 或有效超时。');
+        if (!Number.isSafeInteger(attemptTimeoutMs) || attemptTimeoutMs < 1)
+            throw new ToolkitError('LLM_TASK_INVALID', '模型任务的单次尝试超时必须是有效的正整数毫秒值。');
+        let responseLength;
+        if (task.responseLength !== undefined && task.responseLength !== null && task.responseLength !== '') {
+            if (!Number.isSafeInteger(task.responseLength) || task.responseLength < 1)
+                throw new ToolkitError('LLM_TASK_INVALID', '模型任务的输出长度必须是有效的正整数。');
+            responseLength = task.responseLength;
+        }
         if (task.signal !== undefined && !(task.signal instanceof AbortSignal))
             throw new ToolkitError('LLM_TASK_INVALID', '模型任务 signal 必须是 AbortSignal。');
+        const startedAt = performance.now();
+        const deadline = startedAt + timeoutMs;
 
         const preset = task.presetId
             ? await this.presets.byId(task.presetId)
@@ -97,12 +138,10 @@ export class LlmTaskService {
             throw new ToolkitError('HOST_ABI_MISSING', 'TauriTavern 缺少 OpenAI-compatible 后端生成接口。');
         const transportPreset = { ...preset, apiUrl: resolveOpenAiCompatibleBaseUrl(preset.apiUrl) };
         const formats = [structuredResponseFormat(schema), { type: 'json_object' }, null];
-        const formatIndex = await this.startFormatIndex(preset);
-        const startedAt = performance.now();
-        const deadline = startedAt + timeoutMs;
-        const attemptBudget = Math.max(1, Math.min(attemptTimeoutMs, timeoutMs));
+        const attemptBudget = Math.min(attemptTimeoutMs, timeoutMs);
         this.log?.info('task.started', { data: { taskId, adapter: 'openai-compatible', presetId: preset.id, timeoutMs, attemptTimeoutMs } });
         try {
+            const formatIndex = await this.initialFormatIndex(preset, deadline, timeoutMs, task.signal);
             let data;
             let usable = false;
             let timedOut = false;
@@ -123,8 +162,14 @@ export class LlmTaskService {
                     attemptController.abort();
                 }, budget);
                 task.signal?.addEventListener('abort', cancel, { once: true });
+                const aborted = new Promise((_, reject) => {
+                    if (attemptController.signal.aborted)
+                        reject(new DOMException('aborted', 'AbortError'));
+                    else
+                        attemptController.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+                });
                 try {
-                    data = await this.generate(transportPreset, {
+                    const attempt = Promise.resolve().then(() => this.generate(transportPreset, {
                         stream: false,
                         model: preset.model,
                         messages: [
@@ -132,9 +177,10 @@ export class LlmTaskService {
                             { role: 'user', content: prompt },
                         ],
                         temperature: 0,
-                        ...(task.responseLength ? { max_tokens: task.responseLength } : {}),
+                        ...(responseLength ? { max_tokens: responseLength } : {}),
                         ...(formats[index] ? { response_format: formats[index] } : {}),
-                    }, attemptController.signal);
+                    }, attemptController.signal));
+                    data = await Promise.race([attempt, aborted]);
                 }
                 catch (error) {
                     if (task.signal?.aborted)

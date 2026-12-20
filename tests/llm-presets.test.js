@@ -6,6 +6,8 @@ import {
     resolveChatCompletionsUrl,
     resolveModelsUrl,
     resolveSystemOneUrl,
+    retargetPresetApiUrl,
+    validateLlmPresetSettings,
 } from '../src/kernel/llm-presets.js';
 import { fetchOpenAiCompatibleModels } from '../src/kernel/llm-models.js';
 import { LlmTaskService } from '../src/kernel/llm-tasks.js';
@@ -63,6 +65,45 @@ describe('LLM presets', () => {
         expect(resolveModelsUrl('https://api.example.invalid/v1')).toBe('https://api.example.invalid/v1/models');
         expect(resolveModelsUrl('https://api.example.invalid/v1/chat/completions')).toBe('https://api.example.invalid/v1/models');
         expect(resolveModelsUrl('https://api.example.invalid/v1/models')).toBe('https://api.example.invalid/v1/models');
+    });
+
+    it('rejects credentials, query strings and fragments in OpenAI URLs and joins routes safely', () => {
+        for (const url of ['https://user:secret@api.example.invalid/v1', 'https://api.example.invalid/v1?api-key=secret', 'https://api.example.invalid/v1#frag', 'https://api.example.invalid/v1?', 'https://api.example.invalid/v1#']) {
+            expect(() => resolveModelsUrl(url)).toThrow(/凭据|查询参数|片段/);
+            expect(() => parseLlmPresetSettings({ schemaVersion: 1, activePresetId: null, presets: [preset({ apiUrl: url })] })).toThrow(/凭据|查询参数|片段/);
+        }
+    });
+
+    it('validates URL/protocol suffix matches and retargets URLs on protocol switches', () => {
+        expect(retargetPresetApiUrl('https://api.example.invalid/v1/chat/completions', 'systemone')).toBe('https://api.example.invalid/v1');
+        expect(retargetPresetApiUrl('https://api.example.invalid/v1/models', 'systemone')).toBe('https://api.example.invalid/v1');
+        expect(retargetPresetApiUrl('https://api.example.invalid/v1/systemone', 'openai')).toBe('https://api.example.invalid/v1');
+        expect(retargetPresetApiUrl('', 'openai')).toBe('');
+        expect(() => parseLlmPresetSettings({ schemaVersion: 1, activePresetId: null, presets: [preset({ protocol: 'openai', apiUrl: 'https://api.example.invalid/v1/systemone' })] })).toThrow(/systemone/);
+        expect(() => parseLlmPresetSettings({ schemaVersion: 1, activePresetId: null, presets: [preset({ protocol: 'systemone', apiUrl: 'https://api.example.invalid/v1/chat/completions' })] })).toThrow(/chat\/completions/);
+    });
+
+    it('trims saved API keys and returns structured field issues with preset coordinates', () => {
+        const parsed = parseLlmPresetSettings({ schemaVersion: 1, activePresetId: 'preset-1', presets: [preset({ apiKey: '  sk-trimmed\n' })] });
+        expect(parsed.presets[0].apiKey).toBe('sk-trimmed');
+        const result = validateLlmPresetSettings({
+            schemaVersion: 1,
+            activePresetId: null,
+            presets: [preset({ id: 'a', name: 'First' }), preset({ id: 'b', name: 'Second', apiUrl: 'not-a-url' })],
+        });
+        expect(result.settings).toBeNull();
+        expect(result.issues).toEqual([expect.objectContaining({ presetIndex: 1, presetId: 'b', field: 'apiUrl', message: '模型 API URL 无效。' })]);
+        let thrown;
+        try {
+            parseLlmPresetSettings({ schemaVersion: 1, activePresetId: null, presets: [preset({ id: 'a' }), preset({ id: 'b', apiUrl: 'not-a-url' })] });
+        }
+        catch (error) {
+            thrown = error;
+        }
+        expect(thrown?.message).toContain('模型预设 2');
+        expect(thrown?.context.issues).toHaveLength(1);
+        const badKey = validateLlmPresetSettings({ schemaVersion: 1, activePresetId: null, presets: [preset({ apiKey: 'sk-a\nb' })] });
+        expect(badKey.issues).toEqual([expect.objectContaining({ presetIndex: 0, field: 'apiKey' })]);
     });
 
     it('persists settings through the extension store and resolves the active preset', async () => {
@@ -460,6 +501,55 @@ describe('OpenAI-compatible task service', () => {
         await expect(detection).rejects.toMatchObject({ code: 'LLM_TASK_CANCELLED' });
         await new Promise(resolve => setTimeout(resolve, 30));
         expect(generate).toHaveBeenCalledTimes(1);
+    });
+
+    it('validates attemptTimeoutMs and responseLength before transport', async () => {
+        const generate = vi.fn();
+        const service = new LlmTaskService({}, null, {
+            presets: { active: vi.fn(async () => preset()) },
+            generate,
+        });
+        for (const attemptTimeoutMs of ['abc', 0, -1, 1.5, NaN]) {
+            await expect(service.execute({
+                taskId: 'invalid-attempt', prompt: 'p', timeoutMs: 1000, attemptTimeoutMs,
+                schema: { name: 'r', value: { type: 'object' } },
+            })).rejects.toMatchObject({ code: 'LLM_TASK_INVALID' });
+        }
+        for (const responseLength of ['abc', 0, -5, 1.5]) {
+            await expect(service.execute({
+                taskId: 'invalid-length', prompt: 'p', timeoutMs: 1000, responseLength,
+                schema: { name: 'r', value: { type: 'object' } },
+            })).rejects.toMatchObject({ code: 'LLM_TASK_INVALID' });
+        }
+        expect(generate).not.toHaveBeenCalled();
+    });
+
+    it('times out a hanging attempt even when generate ignores the abort signal', async () => {
+        const generate = vi.fn(() => new Promise(() => {}));
+        const service = new LlmTaskService({}, null, {
+            presets: { active: vi.fn(async () => preset()) },
+            generate,
+        });
+        await expect(service.execute({
+            taskId: 'ignore-abort', prompt: 'p', timeoutMs: 80, attemptTimeoutMs: 10,
+            schema: { name: 'r', value: { type: 'object' } },
+        })).rejects.toMatchObject({ code: 'LLM_TASK_TIMEOUT' });
+        expect(generate).toHaveBeenCalled();
+    });
+
+    it('bounds capability lookup within the overall deadline even when it never resolves', async () => {
+        const generate = vi.fn(async () => ({ choices: [{ message: { content: '{}' } }] }));
+        const capabilities = { formatFor: vi.fn(() => new Promise(() => {})) };
+        const service = new LlmTaskService({}, null, {
+            presets: { active: vi.fn(async () => preset()) },
+            generate,
+            capabilities,
+        });
+        await expect(service.execute({
+            taskId: 'slow-capability', prompt: 'p', timeoutMs: 15,
+            schema: { name: 'r', value: { type: 'object' } },
+        })).rejects.toMatchObject({ code: 'LLM_TASK_TIMEOUT' });
+        expect(generate).not.toHaveBeenCalled();
     });
 
     it('normalizes markdown-fenced or prose-wrapped JSON even without a response_format fallback', async () => {
