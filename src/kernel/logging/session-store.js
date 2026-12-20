@@ -24,12 +24,17 @@ export function cloneSession(session) {
 export { FLUSH_BYTES };
 
 // 内存中保留的当前会话事件受用户上限与 5 MiB 双重约束：只丢弃最旧的整条事件。
+// 被裁剪的事件可能仍保存在已写分块中，计数用于查看器说明省略范围与来源。
 export function trimMemory(logger) {
     const limit = Math.min(logger.mutable.settings.maxBytes, 5 * 1024 * 1024);
     while (logger.memoryBytes > limit && logger.mutable.currentEntries.length > 1) {
         const removed = logger.mutable.currentEntries.shift();
-        if (removed)
-            logger.memoryBytes -= bytes(eventLine(removed));
+        if (removed) {
+            const removedBytes = bytes(eventLine(removed));
+            logger.memoryBytes -= removedBytes;
+            logger.mutable.currentTrimmedEvents += 1;
+            logger.mutable.currentTrimmedBytes += removedBytes;
+        }
     }
 }
 
@@ -195,6 +200,42 @@ function describeUnreadableChunk(session, chunk, index, code, firstMemorySequenc
         eventCount: Math.min(chunk.eventCount, Math.max(0, lastSequence - chunk.firstSequence + 1)),
         code,
     };
+}
+
+// 按分块 key 读取指定分块，供查看器和导出按页懒加载；只读，不写索引或分块。
+export async function loadSessionChunks(logger, id, chunkKeys, options = {}) {
+    if (id === logger.mutable.currentSessionId)
+        await logger.flush();
+    const events = [];
+    const unreadableChunks = [];
+    const sessionIndex = logger.index.sessions.findIndex(item => item.id === id);
+    const session = logger.index.sessions[sessionIndex];
+    if (!session || !Array.isArray(chunkKeys))
+        return { events, unreadableChunks };
+    const keys = new Set(chunkKeys.filter(key => typeof key === 'string'));
+    const maxSequenceExclusive = Number.isFinite(options.maxSequenceExclusive) ? options.maxSequenceExclusive : Infinity;
+    for (const [index, chunk] of session.chunks.entries()) {
+        if (!keys.has(chunk.key) || chunk.firstSequence >= maxSequenceExclusive)
+            continue;
+        const result = await readChunk(logger, chunk);
+        if (result.events) {
+            for (const event of result.events) {
+                if (event.sequence < maxSequenceExclusive)
+                    events.push(event);
+            }
+        }
+        else {
+            const issue = describeUnreadableChunk(session, chunk, index, result.code, maxSequenceExclusive);
+            unreadableChunks.push(issue);
+            console.warn('[TT-Toolkit][system][logger][session.chunk_unreadable]', {
+                operation: 'session.load', phase: 'chunk-read', sourceLocation: 'kernel/logging/session-store.js:loadSessionChunks',
+                sessionIndex, ...issue, outcome: 'chunk-omitted', nextAction: 'export-readable-logs-and-inspect-storage',
+            });
+        }
+    }
+    return logger.index.sessions.includes(session)
+        ? { events, unreadableChunks }
+        : { events: [], unreadableChunks: [] };
 }
 
 // 暂停后的活动会话可直接读内存；结束后从有界尾部接续已写入的分块。

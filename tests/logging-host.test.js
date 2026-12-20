@@ -129,8 +129,26 @@ describe('logger host stream integration', () => {
         expect(logger.state.enabled).toBe(false);
         expect(logger.state.sessions).toHaveLength(0);
         expect(logger.state.currentSessionId).toBeNull();
-        expect(logger.state.hostFrontendStatus.phase).toBe('unavailable');
+        expect(logger.state.hostFrontendStatus).toMatchObject({ phase: 'start_failed', code: 'LOG_START_FAILED' });
+        expect(logger.state.hostFrontendStatus.code).not.toBe('HOST_FRONTEND_LOGS_MISSING');
+        expect(logger.state.hostFrontendStatus.message).toContain('disk full');
         expect(created.cancel()).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps startup host contract failures distinct with their stable code', async () => {
+        const created = createLoggerHost({ tail: [entry(1)] });
+        created.subscribe.mockImplementation(async callback => {
+            callback({ id: 0, timestampMs: 1, level: 'info', message: 'bad' });
+            const cancel = vi.fn(() => { created.handler = null; });
+            created.handler = callback;
+            return cancel;
+        });
+        const logger = new ToolkitLogger(created.host);
+        await logger.initialize();
+        await expect(logger.start()).rejects.toMatchObject({ code: 'HOST_FRONTEND_LOG_ENTRY_INVALID' });
+        expect(logger.state.hostFrontendStatus).toMatchObject({ phase: 'unavailable', code: 'HOST_FRONTEND_LOG_ENTRY_INVALID' });
+        expect(logger.state.hostFrontendStatus.code).not.toBe('HOST_FRONTEND_LOGS_MISSING');
+        expect(logger.state.enabled).toBe(false);
     });
 
     it('cleans up the subscription when the tail read fails', async () => {
@@ -437,8 +455,9 @@ describe('logger host stream integration', () => {
         host.storeDeleteTable = vi.fn(async () => undefined);
         const logger = new ToolkitLogger(host);
         await logger.initialize();
-        expect(logger.state.hostFrontendStatus.phase).toBe('unavailable');
+        expect(logger.state.hostFrontendStatus).toMatchObject({ phase: 'unavailable', code: 'HOST_FRONTEND_LOGS_MISSING' });
         expect(logger.state.enabled).toBe(false);
         await expect(logger.start()).rejects.toMatchObject({ code: 'HOST_FRONTEND_LOGS_MISSING' });
+        expect(logger.state.hostFrontendStatus).toMatchObject({ phase: 'unavailable', code: 'HOST_FRONTEND_LOGS_MISSING' });
     });
 });

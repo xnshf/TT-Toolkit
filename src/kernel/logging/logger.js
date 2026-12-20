@@ -23,6 +23,7 @@ import {
     exportEntries,
     flush,
     loadSession,
+    loadSessionChunks as loadSessionChunksFromStore,
     persistIndexSafely,
     scheduleFlush,
     sessionId,
@@ -56,6 +57,8 @@ export class ToolkitLogger {
         sessions: [],
         currentSessionId: null,
         currentEntries: [],
+        currentTrimmedEvents: 0,
+        currentTrimmedBytes: 0,
         stoppedMemorySession: null,
         persistenceError: '',
         configurationError: '',
@@ -227,6 +230,8 @@ export class ToolkitLogger {
             this.current = session;
             this.mutable.currentSessionId = session.id;
             this.mutable.currentEntries = [];
+            this.mutable.currentTrimmedEvents = 0;
+            this.mutable.currentTrimmedBytes = 0;
             this.memoryBytes = 0;
             this.nextSequence = 1;
             this.nextChunkSequence = 1;
@@ -291,6 +296,8 @@ export class ToolkitLogger {
             this.current = null;
             this.mutable.currentSessionId = null;
             this.mutable.currentEntries = [];
+            this.mutable.currentTrimmedEvents = 0;
+            this.mutable.currentTrimmedBytes = 0;
             this.pending = [];
             this.pendingBytes = 0;
             this.memoryBytes = 0;
@@ -358,6 +365,8 @@ export class ToolkitLogger {
             });
             this.index = createDefaultLogIndex();
             this.mutable.currentEntries = [];
+            this.mutable.currentTrimmedEvents = 0;
+            this.mutable.currentTrimmedBytes = 0;
             this.mutable.stoppedMemorySession = null;
             this.mutable.legacyLogsDetected = false;
             this.syncSessions();
@@ -390,6 +399,9 @@ export class ToolkitLogger {
     }
     async loadSession(id) {
         return loadSession(this, id);
+    }
+    async loadSessionChunks(id, chunkKeys, options) {
+        return loadSessionChunksFromStore(this, id, chunkKeys, options);
     }
     exportEntries(entries, format) {
         return exportEntries(this, entries, format);

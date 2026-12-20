@@ -2,6 +2,17 @@ import { errorKind, errorMessage } from '../errors.js';
 import { levelEnabled } from './schema.js';
 
 const REFLUX_PREFIX_PATTERN = /^\[TT-Toolkit\]\[[^\]\n]+\]\[[^\]\n]+\]\[[^\]\n]+\]/;
+const HOST_CONTRACT_FAILURE_CODES = new Set([
+    'HOST_FRONTEND_LOGS_MISSING',
+    'HOST_FRONTEND_LOG_ENTRY_INVALID',
+    'HOST_FRONTEND_LOG_LIST_INVALID',
+    'HOST_FRONTEND_LOG_SUBSCRIBE_FAILED',
+    'HOST_FRONTEND_LOG_SUBSCRIPTION_INVALID',
+]);
+
+function isHostContractFailure(error) {
+    return typeof error?.code === 'string' && HOST_CONTRACT_FAILURE_CODES.has(error.code);
+}
 
 // 宿主前端日志：能力探测、尾部与实时缓冲合并、按运行期 id 去重、契约失败降级。
 // 宿主来源事件不转发 console，避免回流；降级后不自动重连。
@@ -109,12 +120,18 @@ export function rollbackStart(logger, subscribeCancel, contractFailed, error, pe
     logger.current = null;
     logger.mutable.currentSessionId = null;
     logger.mutable.currentEntries = [];
+    logger.mutable.currentTrimmedEvents = 0;
+    logger.mutable.currentTrimmedBytes = 0;
     logger.memoryBytes = 0;
     logger.syncSessions();
-    const failed = contractFailed ?? error;
+    const contractError = contractFailed ?? (isHostContractFailure(error) ? error : null);
+    const failed = contractError ?? error;
+    const code = contractError
+        ? failed?.code ?? 'HOST_FRONTEND_LOGS_MISSING'
+        : (typeof error?.code === 'string' && error.code ? error.code : 'LOG_START_FAILED');
     logger.mutable.hostFrontendStatus = {
-        phase: 'unavailable',
-        code: failed?.code ?? 'HOST_FRONTEND_LOGS_MISSING',
+        phase: contractError ? 'unavailable' : 'start_failed',
+        code,
         message: errorMessage(failed),
         importedCount: 0,
     };

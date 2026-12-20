@@ -61,16 +61,23 @@ describe('live developer logs', () => {
     it('updates rows and filter options without removing focus from settings or log controls', () => {
         const logger = runtime();
         const { target, dispose } = mount(logger);
+        button(target, '会话与设置').click();
         const max = target.querySelector('input[type="number"]');
         max.value = '';
         max.dispatchEvent(new Event('input'));
-        for (const [index, control] of [max, button(target, '清空日志'), target.querySelector('.log-levels input')].entries()) {
+        for (const [index, control] of [max, button(target, '清空日志')].entries()) {
             control.focus();
             record(logger, `live-${index}`, 'new-source');
             expect(target.querySelector('.log-list').textContent).toContain(`live-${index}`);
             expect(document.activeElement).toBe(control);
         }
         expect(max.value).toBe('');
+        button(target, '日志查看').click();
+        const level = target.querySelector('.log-levels input');
+        level.focus();
+        record(logger, 'live-level', 'new-source');
+        expect(target.querySelector('.log-list').textContent).toContain('live-level');
+        expect(document.activeElement).toBe(level);
         expect([...target.querySelector('[aria-label="按来源筛选日志"]').options].map(option => option.value)).toContain('new-source');
         dispose();
     });
@@ -98,14 +105,56 @@ describe('live developer logs', () => {
         dispose();
     });
 
+    it('moves the viewer to the new session when saving privacy mode rotates the session', async () => {
+        const logger = runtime();
+        const { target, dispose } = mount(logger);
+        try {
+            const [first] = logger.state.sessions;
+            const second = { ...first, id: 'session-2', startedAt: '2026-08-14T00:01:00.000Z', eventCount: 1 };
+            logger.state.sessions = [{ ...first, endedAt: '2026-08-14T00:00:59.000Z' }, second];
+            logger.state.currentSessionId = second.id;
+            logger.state.currentEntries = [{
+                ...logger.state.currentEntries[0], timestamp: '2026-08-14T00:01:01.000Z', event: 'second-session-event',
+            }];
+            logger.notify();
+            const select = target.querySelector('[data-control="session-filter"]');
+            expect(select.value).toBe('session-2');
+            expect(target.querySelector('.log-list').textContent).toContain('second-session-event');
+            expect(target.querySelector('.log-list').textContent).not.toContain('sample');
+            expect(target.textContent).toContain('记录中');
+        }
+        finally { dispose(); }
+    });
+
+    it('loads the just-ended session instead of leaving a blank viewer after logs stop', async () => {
+        const logger = runtime();
+        const [session] = logger.state.sessions;
+        const stored = { ...logger.state.currentEntries[0], event: 'stored-after-stop' };
+        logger.loadSession.mockImplementation(async id => id === session.id
+            ? { events: [stored], unreadableChunks: [] }
+            : { events: [], unreadableChunks: [] });
+        const { target, dispose } = mount(logger);
+        try {
+            logger.state.sessions = [{ ...session, endedAt: '2026-08-14T00:00:02.000Z' }];
+            logger.state.currentSessionId = null;
+            logger.state.currentEntries = [];
+            logger.notify();
+            expect(target.querySelector('[data-control="session-filter"]').value).toBe('session-1');
+            await vi.waitFor(() => expect(target.querySelector('.log-list').textContent).toContain('stored-after-stop'));
+            expect(logger.loadSession).toHaveBeenCalledWith('session-1');
+            expect(target.querySelector('[data-control="pause"]').disabled).toBe(true);
+        }
+        finally { dispose(); }
+    });
+
     it('keeps the expanded focused row readable across live and paused updates', () => {
         const logger = runtime();
         const { target, dispose } = mount(logger);
         const row = target.querySelector('.log-row');
         row.focus();
         row.click();
-        const detail = row.querySelector('pre');
-        expect(detail).not.toBeNull();
+        const detail = row.closest('.log-row-item').querySelector('.log-row-detail');
+        expect(detail.querySelector('pre')).not.toBeNull();
         record(logger, 'before-pause');
         expect(document.activeElement).toBe(row);
         expect(detail.isConnected).toBe(true);
@@ -117,22 +166,196 @@ describe('live developer logs', () => {
         dispose();
     });
 
+    it('puts expanded details beside the toggle button and copies one entry without collapsing', async () => {
+        const logger = runtime();
+        const writeText = vi.fn(async () => undefined);
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+        const { target, dispose } = mount(logger);
+        try {
+            const toggle = target.querySelector('.log-row');
+            expect(toggle.tagName).toBe('BUTTON');
+            expect(toggle.getAttribute('aria-expanded')).toBe('false');
+            const detail = document.getElementById(toggle.getAttribute('aria-controls'));
+            expect(detail).not.toBeNull();
+            expect(detail).toBe(toggle.nextElementSibling);
+            expect(detail.hidden).toBe(true);
+            expect(toggle.contains(detail)).toBe(false);
+
+            toggle.click();
+            expect(toggle.getAttribute('aria-expanded')).toBe('true');
+            expect(detail.hidden).toBe(false);
+            expect(toggle.textContent).not.toContain('"count"');
+            expect(detail.querySelector('pre').textContent).toContain('"count": 1');
+            detail.querySelector('pre').click();
+            expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+            button(detail, '复制此条 JSON').click();
+            await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('{"ok":true}'));
+            expect(logger.exportEntries).toHaveBeenCalledWith(
+                [{ sessionId: 'session-1', event: logger.state.currentEntries[0] }], 'json');
+            expect(toggle.getAttribute('aria-expanded')).toBe('true');
+            expect(detail.isConnected).toBe(true);
+
+            toggle.click();
+            expect(toggle.getAttribute('aria-expanded')).toBe('false');
+            expect(detail.hidden).toBe(true);
+        }
+        finally {
+            dispose();
+        }
+    });
+
+    it('opens on the newest page and follows live events as they arrive', () => {
+        const logger = runtime();
+        for (let index = 2; index <= 200; index += 1)
+            record(logger, `event-${index}`);
+        const { target, dispose } = mount(logger);
+        try {
+            const list = target.querySelector('.log-list');
+            expect(target.querySelector('.pager').textContent).toContain('2 / 2');
+            expect(list.textContent).toContain('event-200');
+            const follow = target.querySelector('[data-control="follow-latest"]');
+            expect(follow.getAttribute('aria-pressed')).toBe('true');
+            record(logger, 'live-latest');
+            expect(target.querySelector('.pager').textContent).toContain('3 / 3');
+            expect(list.textContent).toContain('live-latest');
+            expect(target.querySelector('[data-control="new-logs"]').hidden).toBe(true);
+        }
+        finally { dispose(); }
+    });
+
+    it('stops following after manual paging and shows a new-log badge that jumps to latest', () => {
+        const logger = runtime();
+        for (let index = 2; index <= 150; index += 1)
+            record(logger, `event-${index}`);
+        const { target, dispose } = mount(logger);
+        try {
+            const list = target.querySelector('.log-list');
+            expect(target.querySelector('.pager').textContent).toContain('2 / 2');
+            expect(list.textContent).toContain('event-150');
+            button(target, '上一页').click();
+            expect(target.querySelector('.pager').textContent).toContain('1 / 2');
+            const follow = target.querySelector('[data-control="follow-latest"]');
+            expect(follow.getAttribute('aria-pressed')).toBe('false');
+            record(logger, 'new-while-away');
+            expect(target.querySelector('.pager').textContent).toContain('1 / 2');
+            expect(list.textContent).not.toContain('new-while-away');
+            const badge = target.querySelector('[data-control="new-logs"]');
+            expect(badge.hidden).toBe(false);
+            expect(badge.textContent).toContain('1 条新日志');
+            badge.click();
+            expect(target.querySelector('.pager').textContent).toContain('2 / 2');
+            expect(list.textContent).toContain('new-while-away');
+            expect(badge.hidden).toBe(true);
+            expect(follow.getAttribute('aria-pressed')).toBe('true');
+            button(target, '上一页').click();
+            record(logger, 'second-new');
+            expect(badge.textContent).toContain('1 条新日志');
+            follow.click();
+            expect(follow.getAttribute('aria-pressed')).toBe('true');
+            expect(list.textContent).toContain('second-new');
+            expect(badge.hidden).toBe(true);
+        }
+        finally { dispose(); }
+    });
+
+    it('freezes the list while paused, explains that new events are still recorded, and resumes at latest', () => {
+        const logger = runtime();
+        for (let index = 2; index <= 150; index += 1)
+            record(logger, `event-${index}`);
+        const { target, dispose } = mount(logger);
+        try {
+            const note = target.querySelector('.log-pause-note');
+            expect(note.hidden).toBe(true);
+            target.querySelector('[data-control="pause"]').click();
+            expect(note.hidden).toBe(false);
+            expect(note.textContent).toContain('新日志仍会记录');
+            expect(button(target, '继续实时更新')).not.toBeNull();
+            record(logger, 'recorded-while-paused');
+            expect(target.querySelector('.log-list').textContent).not.toContain('recorded-while-paused');
+            expect(target.querySelector('[data-control="new-logs"]').hidden).toBe(true);
+            button(target, '继续实时更新').click();
+            expect(note.hidden).toBe(true);
+            expect(target.querySelector('.log-list').textContent).toContain('recorded-while-paused');
+            expect(target.querySelector('.pager').textContent).toContain('2 / 2');
+        }
+        finally { dispose(); }
+    });
+
     it('updates the page count without discarding focus on an available page button', () => {
         const logger = runtime();
         for (let index = 2; index <= 200; index += 1)
             record(logger, `event-${index}`);
         const { target, dispose } = mount(logger);
-        const next = button(target, '下一页');
-        next.focus();
-        expect(target.querySelector('.pager').textContent).toContain('1 / 2');
+        const previous = button(target, '上一页');
+        previous.focus();
+        expect(target.querySelector('.pager').textContent).toContain('2 / 2');
         record(logger, 'third-page');
-        expect(target.querySelector('.pager').textContent).toContain('1 / 3');
-        expect(document.activeElement).toBe(next);
-        next.click();
+        expect(target.querySelector('.pager').textContent).toContain('3 / 3');
+        expect(document.activeElement).toBe(previous);
+        previous.click();
+        expect(target.querySelector('.pager').textContent).toContain('2 / 3');
         expect(target.querySelector('.log-list').textContent).toContain('event-200');
+        previous.click();
+        expect(target.querySelector('.pager').textContent).toContain('1 / 3');
+        const next = button(target, '下一页');
         next.click();
+        next.click();
+        expect(target.querySelector('.pager').textContent).toContain('3 / 3');
         expect(target.querySelector('.log-list').textContent).toContain('third-page');
         expect(next.disabled).toBe(true);
+        dispose();
+    });
+});
+
+describe('developer log sections', () => {
+    it('opens in the log view and keeps session settings in a separate panel', () => {
+        const logger = runtime();
+        const { target, dispose } = mount(logger);
+        const viewTab = target.querySelector('[data-control="tab-view"]');
+        const settingsTab = target.querySelector('[data-control="tab-settings"]');
+        expect(viewTab).not.toBeNull();
+        expect(settingsTab).not.toBeNull();
+        expect(viewTab.classList.contains('active')).toBe(true);
+        const list = target.querySelector('.log-list');
+        const privacy = target.querySelector('[data-control="privacy"]');
+        expect(list.closest('[hidden]')).toBeNull();
+        expect(privacy.closest('[hidden]')).not.toBeNull();
+
+        settingsTab.click();
+        expect(settingsTab.classList.contains('active')).toBe(true);
+        expect(viewTab.classList.contains('active')).toBe(false);
+        expect(privacy.closest('[hidden]')).toBeNull();
+        expect(list.closest('[hidden]')).not.toBeNull();
+        expect(button(target, '清空日志').closest('[hidden]')).toBeNull();
+
+        viewTab.click();
+        expect(viewTab.classList.contains('active')).toBe(true);
+        expect(list.closest('[hidden]')).toBeNull();
+        expect(privacy.closest('[hidden]')).not.toBeNull();
+        dispose();
+    });
+
+    it('keeps unsaved settings and the live viewer state while switching sections', () => {
+        const logger = runtime();
+        const { target, dispose } = mount(logger);
+        button(target, '日志查看').click();
+        const search = target.querySelector('input[type="search"]');
+        search.value = 'sample';
+        search.dispatchEvent(new Event('input'));
+        button(target, '会话与设置').click();
+        const max = target.querySelector('input[type="number"]');
+        max.value = '42';
+        max.dispatchEvent(new Event('input'));
+        record(logger, 'sample-live');
+        record(logger, 'live-in-settings');
+        expect(max.value).toBe('42');
+        expect(target.querySelector('.log-list').textContent).toContain('sample-live');
+        expect(target.querySelector('.log-list').textContent).not.toContain('live-in-settings');
+        button(target, '日志查看').click();
+        expect(target.querySelector('input[type="search"]').value).toBe('sample');
+        expect(target.querySelector('.log-list').textContent).toContain('sample-live');
+        expect(target.querySelector('.log-list').textContent).not.toContain('live-in-settings');
         dispose();
     });
 });
@@ -143,6 +366,7 @@ describe('developer log actions', () => {
         logger.clearLogs.mockRejectedValueOnce(new Error('private-storage-detail'));
         const { target, dispose } = mount(logger);
         try {
+            button(target, '会话与设置').click();
             button(target, '清空日志').click();
             button(document.querySelector('dialog[open]'), '取消').click();
             expect(logger.clearLogs).not.toHaveBeenCalled();
@@ -343,6 +567,7 @@ describe('developer log actions', () => {
         });
         await expect(guard()).resolves.toBe(true);
 
+        button(target, '会话与设置').click();
         const max = target.querySelector('input[type="number"]');
         max.value = '42';
         max.dispatchEvent(new Event('input'));

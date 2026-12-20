@@ -43,16 +43,47 @@ export async function copyText(target, text) {
         throw clipboardError ?? new Error('当前 WebView 不允许访问剪贴板');
 }
 
+export async function copyRecords(target, runtime, records, format, reportFailure) {
+    let text;
+    try {
+        text = runtime.exportEntries(records, format);
+    }
+    catch (error) {
+        reportFailure('export.serialize_failed', 'export.serialize', error);
+        throw error;
+    }
+    try {
+        await copyText(target, text);
+    }
+    catch (error) {
+        reportFailure('export.copy_failed', 'export.copy', error);
+        throw error;
+    }
+}
+
 export function isMemorySession(state, session) {
     return session?.interrupted && (session.id === state.currentSessionId || session.id === state.stoppedMemorySession?.id);
 }
 
-export function confirmPartialLogs(document, state, sessions, records, issues, matchCount) {
+export function confirmPartialLogs(document, state, sessions, readableSource, issues, matchCount) {
     const warnings = issues.map(({ heading }) => heading);
-    for (const session of sessions.filter(item => isMemorySession(state, item))) {
-        const readable = records.filter(item => item.sessionId === session.id).length;
-        if (readable < session.eventCount)
-            warnings.push(`${sessionLabel(state.sessions.indexOf(session))}（中断）：共记录 ${session.eventCount} 条，当前可读 ${readable} 条。持久化已暂停，部分事件可能已超出容量上限或尚未读回。`);
+    const readableFor = sessionId => {
+        if (typeof readableSource?.get === 'function')
+            return readableSource.get(sessionId) ?? 0;
+        if (Array.isArray(readableSource))
+            return readableSource.filter(item => item.sessionId === sessionId).length;
+        return 0;
+    };
+    for (const session of sessions) {
+        const readable = readableFor(session.id);
+        if (readable >= session.eventCount)
+            continue;
+        const label = sessionLabel(state.sessions.indexOf(session));
+        if (isMemorySession(state, session))
+            warnings.push(`${label}（中断）：共记录 ${session.eventCount} 条，当前可读 ${readable} 条。持久化已暂停，部分事件可能已超出容量上限或尚未读回。`);
+        else if (session.droppedBytes > 0 || (session.id === state.currentSessionId && (state.currentTrimmedEvents ?? 0) > 0)
+            || typeof readableSource?.get === 'function')
+            warnings.push(`${label}：共记录 ${session.eventCount} 条，当前可读 ${readable} 条。较早事件可能已因内存或容量裁剪、尚未加载或分块不可读而缺失。`);
     }
     if (!warnings.length)
         return null;

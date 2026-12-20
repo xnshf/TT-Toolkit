@@ -53,7 +53,7 @@ function mount(options) {
         runtime: options.runtime,
         exportFile,
         enabled: options.enabled ?? true,
-        setEnabled: vi.fn(),
+        setEnabled: options.setEnabled ?? vi.fn(),
         log,
         featureCatalog: [{ id: 'chat-cleaner', label: '聊天清洗' }],
     });
@@ -104,13 +104,56 @@ describe('developer log host stream UI', () => {
         expect(target.textContent).not.toContain('没有匹配的日志');
     });
 
-    it('shows a distinct host ABI error when the log feature cannot start', () => {
+    it('shows upgrade guidance and a re-probe action for a missing host ABI', async () => {
         const logger = runtime({ state: { hostFrontendStatus: { phase: 'unavailable', code: 'HOST_FRONTEND_LOGS_MISSING', message: '缺少必需方法', importedCount: 0 } } });
-        const { target } = mount({ runtime: logger });
-        expect(target.textContent).toContain('宿主前端日志不可用');
+        const setEnabled = vi.fn(async () => undefined);
+        const { target } = mount({ runtime: logger, setEnabled });
+        expect(target.textContent).toContain('宿主前端日志 ABI 不可用');
         expect(target.textContent).toContain('缺少必需方法');
+        expect(target.textContent).toContain('升级或更换 TauriTavern 构建');
+        expect(target.textContent).toContain('重载宿主不会恢复');
         expect(target.textContent).toContain('暂无匹配的日志');
         expect(target.textContent).not.toContain('没有匹配的日志');
+        const retry = button(target, '重新探测');
+        expect(retry).not.toBeNull();
+        retry.click();
+        await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledWith(true));
+    });
+
+    it('shows a host contract failure with its code and retry action', () => {
+        const logger = runtime({ state: { hostFrontendStatus: { phase: 'unavailable', code: 'HOST_FRONTEND_LOG_LIST_INVALID', message: '尾部不是数组', importedCount: 0 } } });
+        const { target } = mount({ runtime: logger });
+        expect(target.textContent).toContain('宿主前端日志契约失败');
+        expect(target.textContent).toContain('HOST_FRONTEND_LOG_LIST_INVALID');
+        expect(target.textContent).toContain('尾部不是数组');
+        expect(target.textContent).not.toContain('升级或更换 TauriTavern 构建');
+        expect(button(target, '重新探测')).not.toBeNull();
+    });
+
+    it('shows a runtime start failure separately from host ABI errors', async () => {
+        const logger = runtime({ state: { hostFrontendStatus: { phase: 'start_failed', code: 'LOG_START_FAILED', message: 'disk full', importedCount: 0 } } });
+        const setEnabled = vi.fn(async () => undefined);
+        const { target } = mount({ runtime: logger, enabled: false, setEnabled });
+        expect(target.textContent).toContain('日志启动失败');
+        expect(target.textContent).toContain('disk full');
+        expect(target.textContent).toContain('清空日志后重试');
+        expect(target.textContent).not.toContain('宿主前端日志 ABI 不可用');
+        const toggle = target.querySelector('[data-control="enabled"]');
+        expect(toggle.checked).toBe(false);
+        button(target, '重新探测').click();
+        await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledWith(true));
+        await vi.waitFor(() => expect(toggle.checked).toBe(true));
+    });
+
+    it('keeps the retry action available when re-probing fails', async () => {
+        const logger = runtime({ state: { hostFrontendStatus: { phase: 'unavailable', code: 'HOST_FRONTEND_LOG_SUBSCRIBE_FAILED', message: '订阅失败', importedCount: 0 } } });
+        const setEnabled = vi.fn(async () => { throw new Error('still failing'); });
+        const { target } = mount({ runtime: logger, setEnabled });
+        const retry = button(target, '重新探测');
+        expect(retry.disabled).toBe(false);
+        retry.click();
+        await vi.waitFor(() => expect(target.textContent).toContain('still failing'));
+        expect(button(target, '重新探测').disabled).toBe(false);
     });
 
     it('shows a degraded host stream while Toolkit events remain visible', () => {

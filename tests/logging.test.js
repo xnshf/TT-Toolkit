@@ -495,4 +495,52 @@ describe('ToolkitLogger', () => {
         expect(JSON.parse(logger.exportEntries([], 'json')).sessions).toEqual([]);
         expect(logger.exportEntries([], 'log')).toBe('');
     });
+    it('tracks memory-trimmed events and reads selected persisted chunks without writes', async () => {
+        const settings = { ...createDefaultLogSettings(), privacyMode: 'full', consoleLevel: 'off' };
+        const { host, blobs } = createHost(settings);
+        const logger = new ToolkitLogger(host);
+        await logger.initialize();
+        await logger.start();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            for (let index = 0; index < 45; index += 1) {
+                logger.scoped(context('test', 'large')).info('payload', { data: { index }, sensitive: { text: `${index}:${'x'.repeat(150_000)}` } });
+                await logger.flush();
+            }
+            const session = logger.state.sessions[0];
+            expect(logger.state.currentTrimmedEvents).toBeGreaterThan(0);
+            expect(logger.state.currentTrimmedBytes).toBeGreaterThan(0);
+            const cutoff = logger.state.currentEntries[0].sequence;
+            const older = session.chunks.filter(chunk => chunk.firstSequence < cutoff);
+            expect(older.length).toBeGreaterThan(2);
+            host.storeSetBlob.mockClear();
+            host.storeSetJson.mockClear();
+            host.storeDeleteBlob.mockClear();
+            const selected = older.slice(-2);
+            const result = await logger.loadSessionChunks(session.id, selected.map(chunk => chunk.key), { maxSequenceExclusive: cutoff });
+            const expected = selected.flatMap(chunk => Array.from({ length: chunk.eventCount }, (_, offset) => chunk.firstSequence + offset))
+                .filter(sequence => sequence < cutoff);
+            expect(result.events.map(event => event.sequence)).toEqual(expected);
+            expect(result.unreadableChunks).toEqual([]);
+            expect(host.storeSetBlob).not.toHaveBeenCalled();
+            expect(host.storeSetJson).not.toHaveBeenCalled();
+            expect(host.storeDeleteBlob).not.toHaveBeenCalled();
+
+            const missing = older[0];
+            blobs.delete(missing.key);
+            const partial = await logger.loadSessionChunks(session.id, [missing.key], { maxSequenceExclusive: cutoff });
+            expect(partial.events).toEqual([]);
+            expect(partial.unreadableChunks).toEqual([expect.objectContaining({
+                code: 'LOG_CHUNK_READ_FAILED', firstSequence: missing.firstSequence,
+            })]);
+            expect(warn).toHaveBeenCalledWith('[TT-Toolkit][system][logger][session.chunk_unreadable]', expect.objectContaining({
+                sourceLocation: 'kernel/logging/session-store.js:loadSessionChunks', outcome: 'chunk-omitted',
+            }));
+            expect(JSON.stringify(warn.mock.calls)).not.toContain(missing.key);
+        }
+        finally {
+            warn.mockRestore();
+            await logger.stop();
+        }
+    });
 });

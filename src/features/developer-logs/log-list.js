@@ -1,6 +1,6 @@
 import { actionButton, createPagerBar, h } from '../../ui/dom.js';
 
-const PAGE_SIZE = 100;
+export const PAGE_SIZE = 100;
 
 function details({ sessionId, event: entry }) {
     if (entry.featureId !== 'system' || entry.source !== 'host-frontend')
@@ -26,19 +26,32 @@ function details({ sessionId, event: entry }) {
     return content;
 }
 
-function makeRow({ event: entry }, label, toggle) {
-    const node = actionButton('', toggle, { className: `log-row level-${entry.level}` });
-    node.append(
+function makeRow(record, label, toggle, copy) {
+    const { event: entry } = record;
+    const detailId = `log-detail-${++rowId}`;
+    const button = actionButton('', toggle, {
+        className: `log-row level-${entry.level}`,
+        attrs: { 'aria-expanded': 'false', 'aria-controls': detailId },
+    });
+    button.append(
         h('span', { text: entry.timestamp.slice(11, 23) }),
         h('b', { text: entry.level }),
         h('em', { className: 'log-feature', text: label }),
         h('i', { text: entry.source }),
         h('strong', { text: entry.event }),
     );
-    return { node, event: entry, detail: null };
+    const detail = h('div', {
+        className: 'log-row-detail',
+        attrs: { id: detailId, role: 'region', 'aria-label': '日志详情' },
+    });
+    detail.hidden = true;
+    const node = h('div', { className: 'log-row-item' }, button, detail);
+    return { node, button, detail, event: entry, rendered: false, copy };
 }
 
-export function createLogList({ featureLabels, onToggle, onPrevious, onNext }) {
+let rowId = 0;
+
+export function createLogList({ featureLabels, onToggle, onCopy, onPrevious, onNext }) {
     const list = h('div', { className: 'log-list' });
     const empty = h('p', { className: 'empty-state' });
     const pager = createPagerBar({ onPrevious, onNext });
@@ -53,16 +66,23 @@ export function createLogList({ featureLabels, onToggle, onPrevious, onNext }) {
             const { sessionId, event } = record;
             const key = `${sessionId}:${event.sequence}`;
             let row = rows.get(key);
-            if (row?.event !== event)
-                row = makeRow(record, featureLabels.get(event.featureId) ?? event.featureId, () => onToggle(key));
-            if (expanded === key && !row.detail) {
-                row.detail = details(record);
-                row.node.append(row.detail);
+            if (row?.event !== event) {
+                row = makeRow(record, featureLabels.get(event.featureId) ?? event.featureId,
+                    () => onToggle(key), record => onCopy(record));
             }
-            else if (expanded !== key && row.detail) {
-                row.detail.remove();
-                row.detail = null;
+            const open = expanded === key;
+            if (open && !row.rendered) {
+                row.detail.replaceChildren(details(record), actionButton('复制此条 JSON', () => row.copy(record), {
+                    className: 'secondary log-copy-entry',
+                }));
+                row.rendered = true;
             }
+            else if (!open && row.rendered) {
+                row.detail.replaceChildren();
+                row.rendered = false;
+            }
+            row.detail.hidden = !open;
+            row.button.setAttribute('aria-expanded', String(open));
             next.set(key, row);
         }
         // 先移除淘汰或离开当前页的行，不移动仍在原顺序中的 DOM，保留焦点和展开内容。
