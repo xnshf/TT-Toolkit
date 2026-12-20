@@ -100,6 +100,58 @@ describe('chat viewer host bridge', () => {
         delete context.chat[0].tt_swipe_cold;
         await expect(host.hydrateChatSwipes(identity, 0)).resolves.toBeUndefined();
     });
+    it('rerenders only changed mounted floors without reloading or broadcasting chat changes', async () => {
+        const { host, context } = createHost();
+        context.chat.push({ mes: 'two' }, { mes: 'three' });
+        host.scriptModule = {
+            rerenderChatMessage: vi.fn(messageIndex => messageIndex === 0 || messageIndex === 2 ? { messageIndex } : null),
+            updateMessageBlock: vi.fn(),
+            reloadCurrentChat: vi.fn(),
+        };
+        const identity = await host.identity();
+        await expect(host.refreshChangedMessages(identity, [2, 0, 2, -1, '1', 9])).resolves.toEqual({
+            mode: 'rerender', count: 2, mounted: [0, 2],
+        });
+        expect(host.scriptModule.rerenderChatMessage.mock.calls).toEqual([[0], [2]]);
+        expect(host.scriptModule.updateMessageBlock).not.toHaveBeenCalled();
+        expect(host.scriptModule.reloadCurrentChat).not.toHaveBeenCalled();
+    });
+
+    it('falls back to updating individual message blocks and swipe controls when full rerender export is absent', async () => {
+        const { host, context } = createHost();
+        context.chat.push({ mes: 'two' });
+        host.scriptModule = {
+            updateMessageBlock: vi.fn(),
+            refreshSwipeButtons: vi.fn(),
+            reloadCurrentChat: vi.fn(),
+        };
+        const identity = await host.identity();
+        await expect(host.refreshChangedMessages(identity, [1, 0, 5])).resolves.toEqual({
+            mode: 'update-block', count: 2,
+        });
+        expect(host.scriptModule.updateMessageBlock.mock.calls).toEqual([[0, context.chat[0]], [1, context.chat[1]]]);
+        expect(host.scriptModule.refreshSwipeButtons).toHaveBeenCalledWith(true);
+        expect(host.scriptModule.reloadCurrentChat).not.toHaveBeenCalled();
+    });
+
+    it('uses the legacy reload only when no local message renderer is available', async () => {
+        const { host } = createHost();
+        host.scriptModule = { reloadCurrentChat: vi.fn() };
+        const identity = await host.identity();
+        await expect(host.refreshChangedMessages(identity, [0])).resolves.toEqual({ mode: 'reload', count: 1 });
+        expect(host.scriptModule.reloadCurrentChat).toHaveBeenCalledOnce();
+    });
+
+    it('rejects an identity change before touching mounted message content', async () => {
+        const { host } = createHost();
+        host.scriptModule = { rerenderChatMessage: vi.fn(), reloadCurrentChat: vi.fn() };
+        const identity = await host.identity();
+        host.abi.api.chat.current.ref = () => ({ ...identity.ref, fileName: 'other-branch' });
+        await expect(host.refreshChangedMessages(identity, [0])).rejects.toMatchObject({ code: 'CHAT_CHANGED' });
+        expect(host.scriptModule.rerenderChatMessage).not.toHaveBeenCalled();
+        expect(host.scriptModule.reloadCurrentChat).not.toHaveBeenCalled();
+    });
+
     it('subscribes and disposes all chat mutation events', () => {
         const { host, context, eventSource } = createHost();
         const handler = vi.fn();
@@ -289,6 +341,39 @@ describe('chat viewer host bridge', () => {
         };
         await expect(host.identity()).rejects.toMatchObject({ code: 'NO_CHAT' });
         await expect(host.identity()).rejects.not.toThrow(/private path/);
+    });
+
+    it('prunes deleted candidate agent states through the public agent API for character chats only', async () => {
+        const { host } = createHost();
+        const identity = await host.identity();
+        const prune = vi.fn(async () => ({ workspaceId: 'workspace-1', removedStateIds: ['state-a'] }));
+        host.abi.api.agent = { pruneChatPersistentStates: prune };
+        await expect(host.pruneChatAgentStates(identity, [' state-a ', 'state-a', 'state-b'])).resolves.toEqual({
+            outcome: 'pruned', candidateCount: 2, removedCount: 1,
+        });
+        expect(prune).toHaveBeenCalledWith({
+            chatRef: identity.ref,
+            stableChatId: 'stable-1',
+            candidateStateIds: ['state-a', 'state-b'],
+        });
+        prune.mockClear();
+        await expect(host.pruneChatAgentStates({ stableId: 'group-1', ref: { kind: 'group', chatId: 'g1' } }, ['state-a']))
+            .resolves.toEqual({ outcome: 'group-unsupported', candidateCount: 1, removedCount: 0 });
+        expect(prune).not.toHaveBeenCalled();
+        await expect(host.pruneChatAgentStates(identity, [])).resolves.toEqual({ outcome: 'none', candidateCount: 0, removedCount: 0 });
+    });
+
+    it.each(['missing', 'rejected', 'invalid'])('reports agent state pruning failure without throwing: %s', async cause => {
+        const { host } = createHost();
+        const identity = await host.identity();
+        if (cause === 'rejected')
+            host.abi.api.agent = { pruneChatPersistentStates: vi.fn(async () => { throw new Error('private host detail'); }) };
+        if (cause === 'invalid')
+            host.abi.api.agent = { pruneChatPersistentStates: vi.fn(async () => ({})) };
+        await expect(host.pruneChatAgentStates(identity, ['state-a'])).resolves.toEqual({
+            outcome: cause === 'missing' ? 'api-missing' : cause === 'rejected' ? 'failed' : 'invalid-result',
+            candidateCount: 1, removedCount: 0,
+        });
     });
 
     it('supports the host EventEmitter removeListener cleanup API', () => {

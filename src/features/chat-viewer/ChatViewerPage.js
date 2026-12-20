@@ -4,6 +4,7 @@ import { searchField } from '../../ui/search-field.js';
 import { errorMessage } from '../../kernel/errors.js';
 import { createActionRunner } from '../../ui/run-action.js';
 import {
+    clampChatRange,
     defaultChatRange,
     paginateChatItems,
     prefixSnippet,
@@ -154,7 +155,11 @@ export function mountChatViewerPage(target, props) {
             view.rangeStart = range.start ? String(range.start) : '';
             view.rangeEnd = range.end ? String(range.end) : '';
             view.rangeIdentity = model.identity.stableId;
+            return;
         }
+        const range = clampChatRange(model, Number(view.rangeStart), Number(view.rangeEnd));
+        view.rangeStart = range.start ? String(range.start) : '';
+        view.rangeEnd = range.end ? String(range.end) : '';
     }
 
     function applyCurrentView(model) {

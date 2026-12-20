@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     buildChatViewModel,
+    clampChatRange,
     defaultChatRange,
     paginateChatItems,
     prefixSnippet,
@@ -57,6 +58,14 @@ describe('chat viewer model', () => {
         expect(() => selectChatRange(model, 0, 4)).toThrow(/楼层范围/);
         expect(() => selectChatRange(model, 4, 3)).toThrow(/楼层范围/);
         expect(() => selectChatRange(model, 1, 26)).toThrow(/楼层范围/);
+    });
+
+    it('clamps out-of-bounds refreshed ranges and resets empty chats without throwing', () => {
+        const model = buildChatViewModel({ identity, messages: Array.from({ length: 4 }, (_, index) => user(`m${index}`)) });
+        expect(clampChatRange(model, 2, 9)).toEqual({ start: 2, end: 4 });
+        expect(clampChatRange(model, 5, 9)).toEqual({ start: 1, end: 4 });
+        expect(clampChatRange(model, 3, 2)).toEqual({ start: 1, end: 4 });
+        expect(clampChatRange(buildChatViewModel({ identity, messages: [] }), 1, 2)).toEqual({ start: 0, end: 0 });
     });
 
     it('searches current bodies literally, case-insensitively, and keeps ascending order', () => {

@@ -11,6 +11,7 @@ export function cleanerIssue(issues, warnings, messageIndex, field, expected, ac
         issue.swipeIndex = swipeIndex;
     issues.push(issue);
     warnings.push(`楼层 ${messageIndex}${swipeIndex === undefined ? '' : ` swipe ${swipeIndex + 1}`}：${message}`);
+    return issue;
 }
 
 const FAILURES = {
@@ -24,7 +25,6 @@ const FAILURES = {
     HOST_GENERATION_STATUS_INVALID: ['chat.generation-guard', 'generation-status-invalid', 'check-host-build'],
     PROGRESS_SAVE_FAILED: ['progress.persistence', 'progress-save-failed', 'reload-progress'],
     EMPTY_CONFIRM_REQUIRED: ['cleaner.confirmation', 'empty-confirmation-required', 'review-and-confirm'],
-    AUTO_EMPTY_REJECTED: ['cleaner.confirmation', 'auto-empty-rejected', 'use-manual-preview'],
     NO_PLAN: ['cleaner.confirmation', 'preview-missing', 'rebuild-preview'],
     STALE_PLAN: ['cleaner.confirmation', 'preview-stale', 'rebuild-preview'],
     INVALID_RANGE: ['cleaner.selection', 'range-invalid', 'correct-range'],
@@ -32,6 +32,7 @@ const FAILURES = {
     UNSUPPORTED_SCHEMA: ['settings.validation', 'schema-unsupported', 'reset-settings-or-progress'],
     INVALID_PROGRESS: ['progress.validation', 'progress-invalid', 'reset-progress'],
     PROGRESS_CHAT_MISMATCH: ['progress.validation', 'progress-chat-mismatch', 'reset-progress'],
+    HOST_CHAT_METADATA_UNAVAILABLE: ['chat.metadata-validation', 'chat-metadata-unavailable', 'reload-chat-or-rebuild-preview'],
     NO_CHAT: ['chat.identity-validation', 'chat-unavailable', 'select-chat'],
     BUSY: ['cleaner.operation', 'operation-busy', 'wait-and-retry'],
 };

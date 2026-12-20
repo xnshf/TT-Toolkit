@@ -74,7 +74,7 @@ describe('operation plan', () => {
             expect.objectContaining({ messageIndex: 0, swipeIndex: 1, actualType: 'null', expected: 'string', reason: 'swipe-body-type-invalid' }),
             expect.objectContaining({ messageIndex: 0, swipeIndex: 2, actualType: 'number', expected: 'string' }),
         ]);
-        expect(plan.nextProgress.assistantThrough).toBe(-1);
+        expect(plan.nextProgress.assistantThrough).toBe(0);
         expect(plan.stats.degradedMessages).toBe(1);
     });
     it('plans candidate deletion alone for both roles while respecting keep/system exclusions', () => {
@@ -92,6 +92,22 @@ describe('operation plan', () => {
         const all = buildOperationPlan({ identity, messages }, settings, { mode: 'manual', keep: 0, progress: createDefaultProgress() });
         expect(all.changes.map(change => change.messageIndex)).toEqual([0, 1, 2]);
         expect(all.stats.removedSwipes).toBe(3);
+    });
+    it('collects only trimmed, unique agent state ids from removed candidate swipe_info', () => {
+        const settings = createDefaultSettings();
+        settings.clearSwipes = true;
+        settings.deleteNativeReasoning = false;
+        const message = assistant(['first', 'current', 'third'], 1);
+        message.extra.tauritavern = { agent: { persistStateId: 'state-top' } };
+        message.swipe_info[0].extra.tauritavern = { agent: { persistStateId: ' state-a ' } };
+        message.swipe_info[1].extra.tauritavern = { agent: { persistStateId: 'state-current' } };
+        message.swipe_info[2].extra.tauritavern = { agent: { persistStateId: 'state-a' } };
+        const plan = buildOperationPlan({ identity, messages: [message] }, settings, { mode: 'manual', keep: 0, progress: createDefaultProgress() });
+        expect(plan.changes[0].clearSwipesPatch.removedAgentStateIds).toEqual(['state-a']);
+        expect(plan.stats.removedAgentStates).toBe(1);
+        expect(plan.warnings.join()).toContain('1 个关联 Agent 持久状态');
+        expect(plan.changes[0].clearSwipesPatch.removedAgentStateIds).not.toContain('state-current');
+        expect(plan.changes[0].clearSwipesPatch.removedAgentStateIds).not.toContain('state-top');
     });
     it('does not shorten unhydrated cold arrays or guess invalid current indexes', () => {
         const settings = createDefaultSettings();
@@ -214,6 +230,30 @@ describe('operation plan', () => {
         const plan = buildOperationPlan({ identity, messages: [assistant(['<x>all</x>'])] }, settings, { mode: 'manual', keep: 0, progress: createDefaultProgress() });
         expect(plan.changes[0]?.emptySwipeIndexes).toEqual([0]);
     });
+    it('skips empty-result floors in auto mode, advances the watermark, and lists them for manual review', () => {
+        const settings = createDefaultSettings();
+        settings.deleteNativeReasoning = false;
+        settings.auto.keepAssistant = 1;
+        settings.auto.keepUser = 1;
+        settings.assistant.rules.push({ id: 'r', enabled: true, start: '<x>', end: '</x>' });
+        const baseline = buildOperationPlan({ identity, messages: [{ is_user: true, mes: 'u0' }, assistant(['a0'])] }, settings,
+            { mode: 'auto', progress: createDefaultProgress() });
+        const messages = [
+            { is_user: true, mes: 'u0' }, assistant(['a0']), { is_user: true, mes: 'u1' },
+            assistant(['<x>all</x>']), assistant(['keep<x>drop</x>tail']), assistant(['latest']),
+        ];
+        const plan = buildOperationPlan({ identity, messages }, settings, { mode: 'auto', progress: baseline.nextProgress });
+        expect(plan.changes.map(change => change.messageIndex)).toEqual([4]);
+        expect(plan.changes[0].bodyPatches[0].after).toBe('keeptail');
+        expect(plan.skippedEmptyIndexes).toEqual([3]);
+        expect(plan.stats.skippedEmptyMessages).toBe(1);
+        expect(plan.warnings.join()).toMatch(/楼层 3.*跳过该楼层/);
+        expect(plan.nextProgress.assistantThrough).toBe(4);
+        const next = buildOperationPlan({ identity, messages: [...messages, { is_user: true, mes: 'u2' }, assistant(['next'])] }, settings,
+            { mode: 'auto', progress: plan.nextProgress });
+        expect(next.targetIndexes).not.toContain(3);
+        expect(next.skippedEmptyIndexes).toEqual([]);
+    });
     it('establishes a baseline on first auto run and ignores in-place content edits', () => {
         const settings = createDefaultSettings();
         const first = buildOperationPlan({ identity, messages: [assistant(['a'])] }, settings, { mode: 'auto', progress: createDefaultProgress() });
@@ -259,6 +299,30 @@ describe('operation plan', () => {
         expect(plan.changes[0].reasoningPatches).toEqual([]);
         expect(plan.issues[0]).toMatchObject({ field: 'extra.reasoning', actualType: 'number', expected: 'string' });
         expect(() => buildOperationPlan({ identity, messages: [assistant(['a'])] }, settings, { mode: 'manual', keep: 0, progress: createDefaultProgress() })).not.toThrow();
+    });
+    it('advances the automatic watermark past permanent structural anomalies and stops rescanning them', () => {
+        const settings = createDefaultSettings();
+        settings.auto.keepAssistant = 1;
+        settings.auto.keepUser = 1;
+        settings.assistant.rules.push({ id: 'r', enabled: true, start: '<x>', end: '</x>' });
+        const baseline = buildOperationPlan({ identity, messages: [{ is_user: true, mes: 'u0' }, assistant(['a0'])] }, settings,
+            { mode: 'auto', progress: createDefaultProgress() });
+        const messages = [
+            { is_user: true, mes: 'u0' }, assistant(['a0']),
+            { ...assistant(['ignored']), mes: 42 },
+            assistant(['a<x>drop</x>stay']),
+            assistant(['latest']),
+        ];
+        const first = buildOperationPlan({ identity, messages }, settings, { mode: 'auto', progress: baseline.nextProgress });
+        expect(first.targetIndexes).toContain(2);
+        expect(first.issues).toContainEqual(expect.objectContaining({ messageIndex: 2, reason: 'body-type-invalid' }));
+        expect(first.changes.map(change => change.messageIndex)).toEqual([3]);
+        expect(first.nextProgress.assistantThrough).toBe(3);
+        const second = buildOperationPlan({ identity, messages: [...messages, { is_user: true, mes: 'u1' }, assistant(['next'])] },
+            settings, { mode: 'auto', progress: first.nextProgress });
+        expect(second.targetIndexes).not.toContain(2);
+        expect(second.issues.map(issue => issue.messageIndex)).not.toContain(2);
+        expect(second.warnings.join()).not.toMatch(/楼层 2/);
     });
     it('rolls back an assistant watermark when tail messages were deleted out of bounds', () => {
         const settings = createDefaultSettings();

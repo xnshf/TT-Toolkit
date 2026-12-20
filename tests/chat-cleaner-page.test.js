@@ -22,12 +22,14 @@ function runtime() {
             emptySwipeIndexes: [],
         }],
     };
-    return {
+    const listeners = new Set();
+    const cleaner = {
         state: {
-            settings: createDefaultSettings(), currentPlan: plan, busy: false,
+            settings: createDefaultSettings(), currentPlan: plan, busy: false, stale: false,
             error: '', status: '清洗完成。', progress: null,
         },
-        subscribe: vi.fn(() => () => undefined),
+        subscribe: vi.fn(listener => { listeners.add(listener); return () => listeners.delete(listener); }),
+        emit: () => { for (const listener of listeners) listener(cleaner.state); },
         loadProgress: vi.fn(async () => undefined),
         previewManual: vi.fn(async () => plan),
         commitManual: vi.fn(async () => ({ persisted: true, localMirror: true })),
@@ -36,6 +38,7 @@ function runtime() {
         resetSettings: vi.fn(async () => undefined),
         clearError: vi.fn(),
     };
+    return cleaner;
 }
 
 describe('chat cleaner high-risk actions', () => {
@@ -58,8 +61,9 @@ describe('chat cleaner high-risk actions', () => {
     it('shows candidate-only changes and every warning before confirmation', async () => {
         const cleaner = runtime();
         cleaner.state.currentPlan.stats.removedSwipes = 2;
+        cleaner.state.currentPlan.stats.removedAgentStates = 1;
         cleaner.state.currentPlan.changes[0].bodyPatches = [];
-        cleaner.state.currentPlan.changes[0].clearSwipesPatch = { currentSwipe: 1, removedCount: 2 };
+        cleaner.state.currentPlan.changes[0].clearSwipesPatch = { currentSwipe: 1, removedCount: 2, removedAgentStateIds: ['state-old'] };
         cleaner.state.currentPlan.warnings = Array.from({ length: 7 }, (_, index) => `楼层 ${index}：异常保留`);
         const target = document.createElement('div');
         mountChatCleanerPage(target, { runtime: cleaner, enabled: true, setEnabled: vi.fn() });
@@ -69,10 +73,27 @@ describe('chat cleaner high-risk actions', () => {
         expect(target.textContent).toContain('楼层 6：异常保留');
         button(target, '永久提交清洗').click();
         await vi.waitFor(() => expect(document.body.textContent).toContain('将删除 2 个其它候选及其 swipe_info'));
+        expect(document.body.textContent).toContain('将请求宿主清理 1 个关联的 Agent 持久状态');
+        expect(document.body.textContent).toContain('不会发送 MESSAGE_SWIPE_DELETED 事件');
         expect(document.body.textContent).toContain('请先自行备份');
         button(document.body, '确认永久提交').click();
         await vi.waitFor(() => expect(cleaner.commitManual).toHaveBeenCalledWith(false, cleaner.state.currentPlan));
     });
+    it('disables commit and prompts a rescan when the chat mutates after preview', async () => {
+        const cleaner = runtime();
+        const target = document.createElement('div');
+        mountChatCleanerPage(target, { runtime: cleaner, enabled: true, setEnabled: vi.fn() });
+        button(target, '扫描并预览').click();
+        await vi.waitFor(() => expect(button(target, '永久提交清洗').disabled).toBe(false));
+
+        cleaner.state.stale = true;
+        cleaner.emit();
+
+        expect(button(target, '永久提交清洗').disabled).toBe(true);
+        expect(target.textContent).toContain('聊天已发生变化');
+        expect(target.textContent).toContain('重新扫描');
+    });
+
     it('keeps commit above the preview and invalidates it when scan inputs change', async () => {
         const cleaner = runtime();
         const target = document.createElement('div');

@@ -4,7 +4,11 @@ import { createDefaultProgress, createDefaultSettings } from '../src/features/ch
 import { commitOperation as commitWithHost } from '../src/features/chat-cleaner/transaction.js';
 import { ToolkitError } from '../src/kernel/errors.js';
 import { chatMethods } from '../src/kernel/host-chat.js';
-const commitOperation = (host, plan) => commitWithHost({ isGenerationInProgress: () => false, ...host }, plan);
+const commitOperation = (host, plan) => commitWithHost({
+    isGenerationInProgress: () => false,
+    refreshChangedMessages: vi.fn(async () => ({ mode: 'rerender', count: 1 })),
+    ...host,
+}, plan);
 const identity = { stableId: 'chat-1', label: 'Test chat', ref: {} };
 function fixture() {
     const message = {
@@ -26,10 +30,12 @@ function fixture() {
 describe('commit transaction', () => {
     it('applies minimal all-swipe changes and preserves unknown metadata', async () => {
         const { message, plan } = fixture();
+        const refreshChangedMessages = vi.fn(async () => ({ mode: 'rerender', count: 1 }));
         const host = {
             assertIdentity: vi.fn(async () => undefined),
             context: { chat: [message] },
             saveCurrentChat: vi.fn(async () => undefined),
+            refreshChangedMessages,
             reloadCurrentChat: vi.fn(async () => undefined),
         };
         await commitOperation(host, plan);
@@ -38,6 +44,43 @@ describe('commit transaction', () => {
         expect(message.extra).toMatchObject({ reasoning: '', reasoning_signature: 'keep', native: { opaque: true } });
         expect(message.extra).not.toHaveProperty('reasoning_type');
         expect(host.saveCurrentChat).toHaveBeenCalledOnce();
+        expect(refreshChangedMessages).toHaveBeenCalledExactlyOnceWith(plan.identity, [0]);
+        expect(host.reloadCurrentChat).not.toHaveBeenCalled();
+    });
+    it('targets only changed floor indexes after saving instead of reloading the whole chat', async () => {
+        const first = { is_user: true, mes: 'u<x>1</x>', extra: {} };
+        const second = { is_user: false, mes: 'a<x>2</x>', extra: {} };
+        const settings = createDefaultSettings();
+        settings.assistant.rules.push({ id: 'r', enabled: true, start: '<x>', end: '</x>' });
+        settings.user.enabled = true;
+        settings.user.rules.push({ id: 'u', enabled: true, start: '<x>', end: '</x>' });
+        const plan = buildOperationPlan({ identity, messages: [structuredClone(first), structuredClone(second)] }, settings,
+            { mode: 'manual', keep: 0, progress: createDefaultProgress() });
+        const order = [];
+        const host = {
+            assertIdentity: vi.fn(async () => undefined),
+            context: { chat: [first, second] },
+            saveCurrentChat: vi.fn(async () => { order.push('save'); }),
+            refreshChangedMessages: vi.fn(async (_identity, indexes) => { order.push('refresh'); expect(indexes).toEqual([0, 1]); }),
+            reloadCurrentChat: vi.fn(async () => { order.push('reload'); }),
+        };
+        await commitOperation(host, plan);
+        expect(order).toEqual(['save', 'refresh']);
+        expect(host.reloadCurrentChat).not.toHaveBeenCalled();
+        expect(first.mes).toBe('u');
+        expect(second.mes).toBe('a');
+    });
+    it('reports a failed targeted refresh as after-save incomplete without falling back to a whole-chat reload', async () => {
+        const { message, plan } = fixture();
+        const host = {
+            assertIdentity: vi.fn(async () => undefined), context: { chat: [message] },
+            saveCurrentChat: vi.fn(async () => undefined),
+            refreshChangedMessages: vi.fn(async () => { throw new Error('private render fault'); }),
+            reloadCurrentChat: vi.fn(async () => undefined),
+        };
+        await expect(commitOperation(host, plan)).rejects.toMatchObject({ code: 'CLEANER_REFRESH_FAILED' });
+        expect(host.saveCurrentChat).toHaveBeenCalledOnce();
+        expect(host.reloadCurrentChat).not.toHaveBeenCalled();
     });
     it('rejects edits made after preview before mutating anything', async () => {
         const { message, plan } = fixture();
@@ -140,7 +183,7 @@ describe('commit transaction', () => {
         message.swipe_info[1].unknown = { keep: true };
         const plan = buildOperationPlan({ identity, messages: [structuredClone(message)] }, settings,
             { mode: 'manual', keep: 0, progress: createDefaultProgress() });
-        const host = { assertIdentity: vi.fn(async () => undefined), context: { chat: [message] },
+        const host = { assertIdentity: vi.fn(async () => undefined), context: { chat: [message], chatMetadata: {} },
             saveCurrentChat: vi.fn(async () => undefined), reloadCurrentChat: vi.fn(async () => undefined) };
         await commitOperation(host, plan);
         expect(message.swipes).toEqual(['b']);
@@ -149,6 +192,7 @@ describe('commit transaction', () => {
         expect(message.swipe_info).toHaveLength(1);
         expect(message.swipe_info[0]).toMatchObject({ unknown: { keep: true }, extra: { reasoning: '', reasoning_signature: 'keep' } });
         expect(message.extra.native).toEqual({ opaque: true });
+        expect(host.context.chatMetadata.tainted).toBe(true);
         expect(host.assertIdentity).toHaveBeenCalledWith(identity.stableId, identity.ref);
         expect(host.saveCurrentChat).toHaveBeenCalledOnce();
     });
@@ -162,7 +206,7 @@ describe('commit transaction', () => {
                 { mode: 'manual', keep: 0, progress: createDefaultProgress() });
             mutate(message);
             const before = structuredClone(message);
-            const host = { assertIdentity: vi.fn(async () => undefined), context: { chat: [message] },
+            const host = { assertIdentity: vi.fn(async () => undefined), context: { chat: [message], chatMetadata: {} },
                 saveCurrentChat: vi.fn(), reloadCurrentChat: vi.fn() };
             await expect(commitOperation(host, plan)).rejects.toThrow(/已改变/);
             expect(message).toEqual(before);
@@ -176,10 +220,115 @@ describe('commit transaction', () => {
         const identity = { stableId: 'greeting', ref: { kind: 'character' } };
         const plan = buildOperationPlan({ identity, messages: [structuredClone(message)] }, settings,
             { mode: 'manual', keep: 0, progress: createDefaultProgress() });
-        await commitOperation({ assertIdentity: async () => undefined, context: { chat: [message] },
+        const metadata = {};
+        await commitOperation({ assertIdentity: async () => undefined, context: { chat: [message], chatMetadata: metadata },
             saveCurrentChat: async () => undefined, reloadCurrentChat: async () => undefined }, plan);
         expect(message.swipes).toEqual(['Hello {{user}}']);
         expect(message.mes).toBe('Hello Reader');
+        expect(metadata.tainted).toBe(true);
+    });
+
+    it('taints the chat and prunes removed candidate agent states after saving', async () => {
+        const message = {
+            is_user: false, mes: 'selected', swipes: ['removed', 'selected'], swipe_id: 1,
+            extra: { tauritavern: { agent: { persistStateId: 'state-current' } } },
+            swipe_info: [
+                { extra: { tauritavern: { agent: { persistStateId: ' state-old ' } } } },
+                { extra: { tauritavern: { agent: { persistStateId: 'state-current' } } } },
+            ],
+        };
+        const settings = createDefaultSettings();
+        settings.clearSwipes = true;
+        settings.deleteNativeReasoning = false;
+        const plan = buildOperationPlan({ identity, messages: [structuredClone(message)] }, settings,
+            { mode: 'manual', keep: 0, progress: createDefaultProgress() });
+        expect(plan.changes[0].clearSwipesPatch.removedAgentStateIds).toEqual(['state-old']);
+        expect(plan.stats.removedAgentStates).toBe(1);
+        expect(plan.warnings.join()).toContain('关联 Agent 持久状态');
+        const metadata = { existing: true };
+        const order = [];
+        const host = {
+            assertIdentity: vi.fn(async () => undefined),
+            context: { chat: [message], chatMetadata: metadata },
+            saveCurrentChat: vi.fn(async () => { order.push('save'); expect(metadata.tainted).toBe(true); }),
+            pruneChatAgentStates: vi.fn(async (value, ids) => {
+                order.push('prune');
+                expect(value).toBe(plan.identity);
+                expect(ids).toEqual(['state-old']);
+                return { outcome: 'pruned', candidateCount: ids.length, removedCount: 1 };
+            }),
+            refreshChangedMessages: vi.fn(async () => { order.push('refresh'); }),
+            reloadCurrentChat: vi.fn(async () => { order.push('reload'); }),
+        };
+        const result = await commitOperation(host, plan);
+        expect(order).toEqual(['save', 'prune', 'refresh']);
+        expect(result.agentStateCleanup).toEqual({ outcome: 'pruned', candidateCount: 1, removedCount: 1 });
+        expect(metadata.tainted).toBe(true);
+        expect(message.swipes).toEqual(['selected']);
+    });
+
+    it('keeps the saved candidate deletion when agent state cleanup is unavailable or fails', async () => {
+        for (const cleanup of [
+            { outcome: 'group-unsupported', candidateCount: 1, removedCount: 0 },
+            { outcome: 'failed', candidateCount: 1, removedCount: 0 },
+        ]) {
+            const message = {
+                is_user: false, mes: 'selected', swipes: ['removed', 'selected'], swipe_id: 1,
+                swipe_info: [{ extra: { tauritavern: { agent: { persistStateId: 'state-old' } } } }, { extra: {} }],
+            };
+            const settings = createDefaultSettings();
+            settings.clearSwipes = true;
+            settings.deleteNativeReasoning = false;
+            const plan = buildOperationPlan({ identity, messages: [structuredClone(message)] }, settings,
+                { mode: 'manual', keep: 0, progress: createDefaultProgress() });
+            const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
+            const host = {
+                chatAlias: () => 'chat-1',
+                assertIdentity: async () => undefined, context: { chat: [message], chatMetadata: {} },
+                saveCurrentChat: vi.fn(async () => undefined),
+                pruneChatAgentStates: vi.fn(cleanup.outcome === 'failed' ? async () => { throw new Error('private-state-id'); } : async () => cleanup),
+                refreshChangedMessages: vi.fn(async () => undefined),
+                reloadCurrentChat: vi.fn(async () => undefined),
+            };
+            const result = await commitWithHost({ isGenerationInProgress: () => false, ...host }, plan, log);
+            expect(result.agentStateCleanup).toEqual(cleanup);
+            expect(host.saveCurrentChat).toHaveBeenCalledOnce();
+            expect(host.refreshChangedMessages).toHaveBeenCalledOnce();
+            expect(host.reloadCurrentChat).not.toHaveBeenCalled();
+            expect(log.warn).toHaveBeenCalledWith('chat.agent_states_unpruned', { data: expect.objectContaining({
+                reason: cleanup.outcome, candidateCount: 1, outcome: 'chat-saved-agent-state-may-remain',
+            }) });
+            expect(JSON.stringify(log.warn.mock.calls)).not.toContain('state-old');
+        }
+    });
+
+    it('rejects candidate clearing without live chat metadata before mutating or saving', async () => {
+        const { message } = fixture();
+        const settings = createDefaultSettings();
+        settings.clearSwipes = true;
+        settings.deleteNativeReasoning = false;
+        const plan = buildOperationPlan({ identity, messages: [structuredClone(message)] }, settings,
+            { mode: 'manual', keep: 0, progress: createDefaultProgress() });
+        const before = structuredClone(message);
+        const host = {
+            assertIdentity: vi.fn(async () => undefined), context: { chat: [message] },
+            saveCurrentChat: vi.fn(), reloadCurrentChat: vi.fn(),
+        };
+        await expect(commitOperation(host, plan)).rejects.toMatchObject({ code: 'HOST_CHAT_METADATA_UNAVAILABLE' });
+        expect(message).toEqual(before);
+        expect(host.saveCurrentChat).not.toHaveBeenCalled();
+        expect(host.reloadCurrentChat).not.toHaveBeenCalled();
+    });
+
+    it('does not mark tainted when only in-place fields change', async () => {
+        const { message, plan } = fixture();
+        const metadata = {};
+        const host = {
+            assertIdentity: vi.fn(async () => undefined), context: { chat: [message], chatMetadata: metadata },
+            saveCurrentChat: vi.fn(async () => undefined), reloadCurrentChat: vi.fn(async () => undefined),
+        };
+        await commitOperation(host, plan);
+        expect(metadata.tainted).toBeUndefined();
     });
     it('leaves canonical data unchanged when generation starts during identity validation', async () => {
         const { message, plan } = fixture();
@@ -245,18 +394,20 @@ describe('commit transaction', () => {
         expect(host.reloadCurrentChat).not.toHaveBeenCalled();
     });
 
-    it.each([false, true])('does not repeat a failed reload (save rejected: %s)', async reject => {
+    it.each([false, true])('does not retry a failed recovery reload or targeted refresh (save rejected: %s)', async reject => {
         const { message, plan } = fixture();
         const host = {
             assertIdentity: async () => undefined, context: { chat: [message] },
             saveCurrentChat: reject ? vi.fn().mockRejectedValue(new Error('disk')) : vi.fn(),
+            refreshChangedMessages: vi.fn().mockRejectedValue(new Error('render')),
             reloadCurrentChat: vi.fn().mockRejectedValue(new Error('read')),
         };
         await expect(commitOperation(host, plan)).rejects.toMatchObject(reject
             ? { code: 'SAVE_FAILED', message: expect.stringContaining('恢复重载也失败') }
             : { code: 'CLEANER_REFRESH_FAILED', message: expect.stringContaining('宿主已返回正文保存成功') });
         expect(host.saveCurrentChat).toHaveBeenCalledOnce();
-        expect(host.reloadCurrentChat).toHaveBeenCalledOnce();
+        expect(host.reloadCurrentChat).toHaveBeenCalledTimes(reject ? 1 : 0);
+        expect(host.refreshChangedMessages).toHaveBeenCalledTimes(reject ? 0 : 1);
     });
 
     it('reloads authoritative data when persistence fails', async () => {

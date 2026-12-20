@@ -89,6 +89,116 @@ describe('chat viewer page', () => {
         dispose();
     });
 
+    it('clamps a stale range and drops old results after refreshing a shrunken chat', async () => {
+        const target = document.createElement('div');
+        const initial = buildChatViewModel({
+            identity: model.identity,
+            messages: Array.from({ length: 5 }, (_, index) => ({ is_user: true, is_system: false, name: 'User', mes: `message ${index}` })),
+        });
+        const shrunk = buildChatViewModel({
+            identity: model.identity,
+            messages: Array.from({ length: 2 }, (_, index) => ({ is_user: true, is_system: false, name: 'User', mes: `message ${index}` })),
+        });
+        let current = initial;
+        const viewerRuntime = runtime();
+        viewerRuntime.state.model = initial;
+        viewerRuntime.refresh = vi.fn(async () => {
+            viewerRuntime.state.model = current;
+            viewerRuntime.state.stale = false;
+            viewerRuntime.state.status = `已读取 ${current.items.length} 个对话楼层`;
+            return current;
+        });
+        const dispose = mountChatViewerPage(target, {
+            enabled: true,
+            runtime: viewerRuntime,
+            closeWorkbench: vi.fn(),
+            setEnabled: vi.fn(async () => undefined),
+        });
+        await vi.waitFor(() => expect(target.querySelectorAll('[data-absolute-index]')).toHaveLength(5));
+
+        current = shrunk;
+        [...target.querySelectorAll('button')].find(button => button.textContent === '刷新当前聊天')?.click();
+        await vi.waitFor(() => expect(target.querySelectorAll('[data-absolute-index]')).toHaveLength(2));
+        expect(target.textContent).not.toContain('楼层范围必须满足');
+        expect(target.querySelector('[data-control="range-start"]').value).toBe('1');
+        expect(target.querySelector('[data-control="range-end"]').value).toBe('2');
+        expect(target.textContent).not.toContain('message 2');
+        dispose();
+    });
+
+    it('falls back to the default range when the stored start is beyond the refreshed chat', async () => {
+        const target = document.createElement('div');
+        const initial = buildChatViewModel({
+            identity: model.identity,
+            messages: Array.from({ length: 5 }, (_, index) => ({ is_user: true, is_system: false, name: 'User', mes: `message ${index}` })),
+        });
+        const shrunk = buildChatViewModel({
+            identity: model.identity,
+            messages: [{ is_user: true, is_system: false, name: 'User', mes: 'message 0' }],
+        });
+        let current = initial;
+        const viewerRuntime = runtime();
+        viewerRuntime.state.model = initial;
+        viewerRuntime.refresh = vi.fn(async () => {
+            viewerRuntime.state.model = current;
+            viewerRuntime.state.stale = false;
+            return current;
+        });
+        const dispose = mountChatViewerPage(target, {
+            enabled: true,
+            runtime: viewerRuntime,
+            closeWorkbench: vi.fn(),
+            setEnabled: vi.fn(async () => undefined),
+        });
+        await vi.waitFor(() => expect(target.querySelectorAll('[data-absolute-index]')).toHaveLength(5));
+
+        const start = target.querySelector('[data-control="range-start"]');
+        const end = target.querySelector('[data-control="range-end"]');
+        start.value = '4';
+        start.dispatchEvent(new Event('input'));
+        end.value = '5';
+        end.dispatchEvent(new Event('input'));
+        current = shrunk;
+        [...target.querySelectorAll('button')].find(button => button.textContent === '刷新当前聊天')?.click();
+        await vi.waitFor(() => expect(target.querySelectorAll('[data-absolute-index]')).toHaveLength(1));
+        expect(target.textContent).not.toContain('楼层范围必须满足');
+        expect(target.querySelector('[data-control="range-start"]').value).toBe('1');
+        expect(target.querySelector('[data-control="range-end"]').value).toBe('1');
+        dispose();
+    });
+
+    it('clears the stored range after a refresh returns an empty chat', async () => {
+        const target = document.createElement('div');
+        const initial = buildChatViewModel({
+            identity: model.identity,
+            messages: [{ is_user: true, is_system: false, name: 'User', mes: 'message 0' }],
+        });
+        const empty = buildChatViewModel({ identity: model.identity, messages: [] });
+        let current = initial;
+        const viewerRuntime = runtime();
+        viewerRuntime.state.model = initial;
+        viewerRuntime.refresh = vi.fn(async () => {
+            viewerRuntime.state.model = current;
+            viewerRuntime.state.stale = false;
+            return current;
+        });
+        const dispose = mountChatViewerPage(target, {
+            enabled: true,
+            runtime: viewerRuntime,
+            closeWorkbench: vi.fn(),
+            setEnabled: vi.fn(async () => undefined),
+        });
+        await vi.waitFor(() => expect(target.querySelectorAll('[data-absolute-index]')).toHaveLength(1));
+
+        current = empty;
+        [...target.querySelectorAll('button')].find(button => button.textContent === '刷新当前聊天')?.click();
+        await vi.waitFor(() => expect(target.querySelectorAll('[data-absolute-index]')).toHaveLength(0));
+        expect(target.textContent).not.toContain('楼层范围必须满足');
+        expect(target.querySelector('[data-control="range-start"]').value).toBe('');
+        expect(target.querySelector('[data-control="range-end"]').value).toBe('');
+        dispose();
+    });
+
     it('preserves search input focus, caret and scroll position after running search', async () => {
         const wrapper = document.createElement('div');
         const target = document.createElement('div');

@@ -8,6 +8,25 @@ export { classifyMessage };
 function field(record, key) {
     return { present: Object.hasOwn(record, key), value: structuredClone(record[key]) };
 }
+function removedAgentStateIds(swipeInfo, currentSwipe) {
+    if (!Array.isArray(swipeInfo))
+        return [];
+    const ids = [];
+    const seen = new Set();
+    for (let index = 0; index < swipeInfo.length; index += 1) {
+        if (index === currentSwipe)
+            continue;
+        const stateId = swipeInfo[index]?.extra?.tauritavern?.agent?.persistStateId;
+        if (typeof stateId !== 'string' || !stateId.trim())
+            continue;
+        const trimmed = stateId.trim();
+        if (seen.has(trimmed))
+            continue;
+        seen.add(trimmed);
+        ids.push(trimmed);
+    }
+    return ids;
+}
 function reasoningSnapshot(extra) {
     return {
         reasoning: field(extra, 'reasoning'),
@@ -80,8 +99,12 @@ function cleanMessage(raw, messageIndex, role, settings, warnings, issues, conte
                 report('tt_swipe_cold', 'hydrated-swipes', raw.tt_swipe_cold, 'cold-swipes-not-hydrated', '冷候选尚未成功读回，已跳过候选清除。');
             else if (raw.swipe_info !== undefined && (!Array.isArray(raw.swipe_info) || raw.swipe_info.length !== rawSwipes.length))
                 report('swipe_info', 'array-matching-swipes', raw.swipe_info, 'swipe-info-invalid', 'swipe_info 无法对应候选，已跳过候选清除。');
-            else
-                clearSwipesPatch = { currentSwipe, removedCount: rawSwipes.length - 1, beforeInfo: field(raw, 'swipe_info') };
+            else {
+                const agentStateIds = removedAgentStateIds(raw.swipe_info, currentSwipe);
+                clearSwipesPatch = { currentSwipe, removedCount: rawSwipes.length - 1, beforeInfo: field(raw, 'swipe_info'), removedAgentStateIds: agentStateIds };
+                if (agentStateIds.length)
+                    warnings.push(`楼层 ${messageIndex} 的待删候选包含 ${agentStateIds.length} 个关联 Agent 持久状态；提交后会请求宿主清理，群聊暂不支持。`);
+            }
         }
         // If clearing cannot run, clean every readable candidate instead of silently omitting them.
         if (settings.clearSwipes && !clearSwipesPatch && bodyLocatable) {
@@ -149,8 +172,8 @@ function boundary(indexes, keep) {
     const eligible = Math.max(0, indexes.length - keep);
     return eligible > 0 ? (indexes[eligible - 1] ?? -1) : -1;
 }
-function nextProgress(stableChatId, fingerprint, assistantThrough, userThrough, lastSuccessfulAt) {
-    return { schemaVersion: 2, stableChatId, assistantThrough, userThrough, rulesFingerprint: fingerprint, lastSuccessfulAt };
+function nextProgress(stableChatId, fingerprint, assistantThrough, userThrough, lastSuccessfulAt, coldRetries = []) {
+    return { schemaVersion: 2, stableChatId, assistantThrough, userThrough, rulesFingerprint: fingerprint, lastSuccessfulAt, coldRetries };
 }
 function emptyStats(scannedMessages = 0, classification = {}) {
     return {
@@ -160,7 +183,7 @@ function emptyStats(scannedMessages = 0, classification = {}) {
         excludedToolMessages: classification.excludedToolMessages ?? 0,
         hiddenEligibleMessages: classification.hiddenEligibleMessages ?? 0,
         compactEligibleMessages: classification.compactEligibleMessages ?? 0,
-        scannedMessages, changedMessages: 0, changedSwipes: 0, removedSwipes: 0, degradedMessages: 0,
+        scannedMessages, changedMessages: 0, changedSwipes: 0, removedSwipes: 0, removedAgentStates: 0, degradedMessages: 0, skippedEmptyMessages: 0,
         matchCount: 0, bodyRemovedChars: 0, reasoningRemovedChars: 0, removedChars: 0,
         unmatchedStartCount: 0, unmatchedEndCount: 0,
     };
@@ -214,9 +237,9 @@ export function buildOperationPlan(snapshot, settingsInput, options) {
     if (baselineReason !== null) {
         return {
             mode: options.mode, identity: snapshot.identity, rulesFingerprint: fingerprint, baselineOnly: true, baselineReason,
-            keepAssistant, keepUser, rollback: { assistant: false, user: false }, targetIndexes: [], changes: [], warnings, issues,
+            keepAssistant, keepUser, rollback: { assistant: false, user: false }, targetIndexes: [], changes: [], skippedEmptyIndexes: [], warnings, issues,
             stats: emptyStats(0, classificationStats),
-            nextProgress: nextProgress(snapshot.identity.stableId, fingerprint, assistantBoundary, userBoundary, progress.lastSuccessfulAt),
+            nextProgress: nextProgress(snapshot.identity.stableId, fingerprint, assistantBoundary, userBoundary, progress.lastSuccessfulAt, []),
         };
     }
     const assistantActive = settings.clearSwipes || settings.deleteNativeReasoning || enabledRules(settings, 'assistant').length > 0;
@@ -231,15 +254,28 @@ export function buildOperationPlan(snapshot, settingsInput, options) {
         ? userIndexes.filter(index => index <= userBoundary && (options.mode === 'manual' || index > userResume)) : [];
     const targetIndexes = [...assistantTargets, ...userTargets].sort((a, b) => a - b);
     const changes = [];
+    const skippedEmptyIndexes = [];
     const stats = emptyStats(targetIndexes.length, classificationStats);
     for (const messageIndex of targetIndexes) {
         const role = rolesByIndex[messageIndex];
         const change = cleanMessage(snapshot.messages[messageIndex], messageIndex, role, settings, warnings, issues, { chatKind: snapshot.identity.ref?.kind });
         if (!change) continue;
+        if (options.mode === 'auto' && change.emptySwipeIndexes.length > 0) {
+            skippedEmptyIndexes.push(messageIndex);
+            stats.skippedEmptyMessages += 1;
+            const labels = change.emptySwipeIndexes.map(index => index === null ? '消息正文' : `候选 ${index + 1}`).join('、');
+            const issue = cleanerIssue(issues, warnings, messageIndex, 'body', 'non-empty-string', '', 'empty-result-auto-skipped',
+                `清洗结果将为空（${labels}），自动清洗已跳过该楼层并保留原文，请手动预览处理。`,
+                change.emptySwipeIndexes.find(index => Number.isSafeInteger(index)));
+            issue.outcome = 'floor-skipped';
+            issue.nextAction = 'use-manual-preview';
+            continue;
+        }
         changes.push(change);
         stats.changedMessages += 1;
         stats.changedSwipes += change.bodyPatches.length + change.reasoningPatches.length;
         stats.removedSwipes += change.clearSwipesPatch?.removedCount ?? 0;
+        stats.removedAgentStates += change.clearSwipesPatch?.removedAgentStateIds.length ?? 0;
         for (const patch of change.bodyPatches) {
             stats.matchCount += patch.matchCount;
             stats.bodyRemovedChars += patch.before.length - patch.after.length;
@@ -250,15 +286,12 @@ export function buildOperationPlan(snapshot, settingsInput, options) {
     }
     stats.removedChars = stats.bodyRemovedChars + stats.reasoningRemovedChars;
     stats.degradedMessages = new Set(issues.map(issue => issue.messageIndex)).size;
-    // Retry incomplete floors on later automatic runs instead of marking them fully cleaned.
-    const resumeThrough = (role, end) => {
-        const incomplete = issues.filter(issue => rolesByIndex[issue.messageIndex] === role || !rolesByIndex[issue.messageIndex]);
-        return incomplete.reduce((through, issue) => Math.min(through, issue.messageIndex - 1), end);
-    };
+    // Structural anomalies are skipped and reported locally; they do not stall the watermark.
+    // Retryable cold-hydration failures are bounded separately by the runtime.
     return {
         mode: options.mode, identity: snapshot.identity, rulesFingerprint: fingerprint, baselineOnly: false, baselineReason: null,
-        keepAssistant, keepUser, rollback, targetIndexes, changes, warnings, issues, stats,
-        nextProgress: nextProgress(snapshot.identity.stableId, fingerprint, resumeThrough('assistant', assistantBoundary), resumeThrough('user', userBoundary), new Date().toISOString()),
+        keepAssistant, keepUser, rollback, targetIndexes, changes, skippedEmptyIndexes, warnings, issues, stats,
+        nextProgress: nextProgress(snapshot.identity.stableId, fingerprint, assistantBoundary, userBoundary, new Date().toISOString(), progress.coldRetries),
     };
 }
 export const cleanerInternals = { classifyMessage, reasoningSnapshot };

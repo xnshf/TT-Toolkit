@@ -145,6 +145,7 @@ export function mountChatCleanerPage(target, props) {
                 ['正文删除', plan.stats.bodyRemovedChars],
                 ['思考删除', plan.stats.reasoningRemovedChars],
                 ['其它候选清除', plan.stats.removedSwipes ?? 0],
+                ...(plan.stats.removedAgentStates ? [['关联 Agent 状态', plan.stats.removedAgentStates]] : []),
                 ['局部异常楼层', plan.stats.degradedMessages ?? 0],
             ].map(([label, value]) => h('div', {}, h('span', { text: label }), h('strong', { text: String(value) })))));
             if (plan.warnings.length) {
@@ -155,12 +156,16 @@ export function mountChatCleanerPage(target, props) {
             }
             const hasEmpty = plan.changes.some(change => change.emptySwipeIndexes.length > 0);
             const removedSwipes = plan.stats.removedSwipes ?? 0;
+            const removedAgentStates = plan.stats.removedAgentStates ?? 0;
             if (hasEmpty)
                 section.append(callout('存在将变为空字符串的 swipe。提交时需要额外危险确认。', 'danger'));
             const flattened = flattenPlan(plan);
             const pageCount = Math.max(1, Math.ceil(flattened.length / PAGE_SIZE));
-            const stale = view.previewKeep !== view.keep;
-            if (stale)
+            const chatStale = Boolean(runtime.state.stale);
+            const stale = chatStale || view.previewKeep !== view.keep;
+            if (chatStale)
+                section.append(callout('当前聊天已发生变化；请重新扫描并预览后再永久提交。', 'warning'));
+            else if (stale)
                 section.append(callout('保留数量已变化；请重新扫描后再永久提交。', 'warning'));
             section.append(h('div', { className: 'feature-action-bar' },
                 h('span', { text: `本次将修改 ${plan.stats.changedMessages} 个楼层；提交后无法由插件撤销。` }),
@@ -168,7 +173,7 @@ export function mountChatCleanerPage(target, props) {
                     void run(async () => {
                         const confirmed = await confirmDanger(target.ownerDocument, {
                             title: hasEmpty ? '确认保存空 swipe' : '确认永久清洗',
-                            message: `将永久写回当前聊天。${hasEmpty ? '本批次包含将被保存为空字符串的候选。' : ''}${removedSwipes ? `将删除 ${removedSwipes} 个其它候选及其 swipe_info，仅保留当前候选。` : ''}${plan.warnings.length ? `有 ${plan.warnings.length} 条警告，请核对上述局部遗漏后继续。` : ''}插件不提供备份或撤销，请先自行备份；删除内容只能从你自己的备份恢复。确定继续吗？`,
+                            message: `将永久写回当前聊天。${hasEmpty ? '本批次包含将被保存为空字符串的候选。' : ''}${removedSwipes ? `将删除 ${removedSwipes} 个其它候选及其 swipe_info，仅保留当前候选。${removedAgentStates ? `将请求宿主清理 ${removedAgentStates} 个关联的 Agent 持久状态（群聊暂不支持）。` : ''}本工具不会发送 MESSAGE_SWIPE_DELETED 事件。` : ''}${plan.warnings.length ? `有 ${plan.warnings.length} 条警告，请核对上述局部遗漏后继续。` : ''}插件不提供备份或撤销，请先自行备份；删除内容只能从你自己的备份恢复。确定继续吗？`,
                             confirmLabel: '确认永久提交',
                         });
                         if (!confirmed)
@@ -215,12 +220,12 @@ export function mountChatCleanerPage(target, props) {
             actionButton('保存规则', () => {
                 void run(async () => {
                     await runtime.saveSettings(structuredClone(view.draft));
-                    notices.show('设置已保存。规则变化后，自动清洗将在当前聊天重新建立基线。', 'success');
+                    notices.show('设置已保存。自动清洗已启用时会立即按当前聊天更新基线。', 'success');
                 });
             }, { className: 'primary', dataset: { control: 'save-rules' }, disabled: runtime.state.busy })));
         section.append(
             settingRow('删除原生 reasoning', '按酒馆原生行为清空明文及展示状态，保留 signature、native 与未知字段。', reasoning),
-            settingRow('清除其它 swipes（仅保留当前候选）', '默认关闭；适用于手动和自动清洗范围内的 AI/用户楼层，不受正文规则开关影响。永久删除其它候选及其 swipe_info，当前正文保留，编号重置为 0。请先自行备份，插件无法撤销。', clearSwipes),
+            settingRow('清除其它 swipes（仅保留当前候选）', '默认关闭；适用于手动和自动清洗范围内的 AI/用户楼层，不受正文规则开关影响。永久删除其它候选及其 swipe_info，并标记聊天已修改、清理关联 Agent 持久状态（群聊暂不支持），当前正文保留，编号重置为 0；不发送 MESSAGE_SWIPE_DELETED 事件。请先自行备份，插件无法撤销。', clearSwipes),
         );
         for (const groupName of ['assistant', 'user']) {
             const group = view.draft[groupName];
@@ -287,11 +292,11 @@ export function mountChatCleanerPage(target, props) {
             actionButton('保存自动清洗设置', () => {
                 void run(async () => {
                     await runtime.saveSettings(structuredClone(view.draft));
-                    notices.show('设置已保存。规则变化后，自动清洗将在当前聊天重新建立基线。', 'success');
+                    notices.show('设置已保存。自动清洗已启用时会立即按当前聊天更新基线。', 'success');
                 });
             }, { className: 'primary', dataset: { control: 'save-auto' }, disabled: runtime.state.busy })));
         section.append(
-            settingRow('生成结束后自动增量清洗', '首次运行或规则变化只建立基线，不回扫旧历史。', enabled),
+            settingRow('生成结束后自动增量清洗', '启用或规则变化时立即建立当前聊天基线，不回扫旧历史；生成期间无法建立时会提示，并从下一次生成结束建立基线。', enabled),
             settingRow('保留最新 AI 消息', '', keepAssistant),
             settingRow('保留最新用户消息', '', keepUser),
         );

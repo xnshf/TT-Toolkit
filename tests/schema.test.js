@@ -28,6 +28,28 @@ describe('schemas', () => {
         expect(parseProgress(undefined)).toEqual(createDefaultProgress());
         expect(() => parseProgress('bad')).toThrow(/必须是对象/);
     });
+    it('accepts known v2 progress without cold retries and rejects invalid retry records', () => {
+        const legacy = {
+            schemaVersion: 2, stableChatId: 'chat-1', assistantThrough: 0, userThrough: -1,
+            rulesFingerprint: 'fp', lastSuccessfulAt: null,
+        };
+        expect(parseProgress(legacy)).toEqual({ ...legacy, coldRetries: [] });
+        const valid = [{ index: 0, role: 'assistant', fingerprint: 'abcd1234', attempts: 1 }];
+        expect(parseProgress({ ...legacy, coldRetries: valid })).toEqual({ ...legacy, coldRetries: valid });
+        expect(() => parseProgress({ ...legacy, coldRetries: null })).toThrow();
+        expect(() => parseProgress({ ...legacy, coldRetries: {} })).toThrow();
+        expect(() => parseProgress({ ...legacy, coldRetries: valid, unknown: true })).toThrow(/未知字段/);
+        const invalidRecords = [
+            [{ index: -1, role: 'assistant', fingerprint: 'abcd1234', attempts: 1 }],
+            [{ index: 0, role: 'system', fingerprint: 'abcd1234', attempts: 1 }],
+            [{ index: 0, role: 'assistant', fingerprint: '', attempts: 1 }],
+            [{ index: 0, role: 'assistant', fingerprint: 'abcd1234', attempts: 0 }],
+            [{ index: 0, role: 'assistant', fingerprint: 'abcd1234', attempts: 1, extra: true }],
+            [...valid, { ...valid[0], attempts: 2 }],
+        ];
+        for (const coldRetries of invalidRecords)
+            expect(() => parseProgress({ ...legacy, coldRetries })).toThrow();
+    });
     it('rejects legacy v1 progress with a version message before key checks', () => {
         expect(() => parseProgress({
             schemaVersion: 1,

@@ -124,6 +124,63 @@ export const chatMethods = {
         await this.scriptModule.reloadCurrentChat();
         this.log?.info('chat.reloaded');
     },
+    async refreshChangedMessages(identity, messageIndexes) {
+        await this.assertIdentity(identity.stableId, identity.ref);
+        if (!matchesCurrentRef(this.abi.api.chat.current, identity))
+            throw chatChanged();
+        const chat = this.context.chat;
+        const indexes = [...new Set((Array.isArray(messageIndexes) ? messageIndexes : [])
+            .filter(index => Number.isSafeInteger(index) && index >= 0 && index < chat.length))]
+            .sort((left, right) => left - right);
+        if (!indexes.length)
+            return { mode: 'none', count: 0 };
+        if (typeof this.scriptModule?.rerenderChatMessage === 'function') {
+            const mounted = [];
+            for (const messageIndex of indexes) {
+                if (this.scriptModule.rerenderChatMessage(messageIndex))
+                    mounted.push(messageIndex);
+            }
+            this.log?.info('chat.messages_refreshed', { data: { mode: 'rerender', changedMessages: indexes.length, mountedMessages: mounted.length } });
+            return { mode: 'rerender', count: indexes.length, mounted };
+        }
+        if (typeof this.scriptModule?.updateMessageBlock === 'function') {
+            for (const messageIndex of indexes)
+                this.scriptModule.updateMessageBlock(messageIndex, chat[messageIndex]);
+            if (typeof this.scriptModule?.refreshSwipeButtons === 'function')
+                this.scriptModule.refreshSwipeButtons(true);
+            this.log?.info('chat.messages_refreshed', { data: { mode: 'update-block', changedMessages: indexes.length } });
+            return { mode: 'update-block', count: indexes.length };
+        }
+        await this.reloadCurrentChat();
+        return { mode: 'reload', count: indexes.length };
+    },
+    async pruneChatAgentStates(identity, candidateStateIds) {
+        const ids = Array.isArray(candidateStateIds)
+            ? [...new Set(candidateStateIds
+                .filter(id => typeof id === 'string' && id.trim())
+                .map(id => id.trim()))]
+            : [];
+        if (!ids.length)
+            return { outcome: 'none', candidateCount: 0, removedCount: 0 };
+        if (identity?.ref?.kind !== 'character')
+            return { outcome: 'group-unsupported', candidateCount: ids.length, removedCount: 0 };
+        const agent = this.abi?.api?.agent;
+        if (typeof agent?.pruneChatPersistentStates !== 'function')
+            return { outcome: 'api-missing', candidateCount: ids.length, removedCount: 0 };
+        try {
+            const result = await agent.pruneChatPersistentStates({
+                chatRef: identity.ref,
+                stableChatId: identity.stableId,
+                candidateStateIds: ids,
+            });
+            if (!Array.isArray(result?.removedStateIds))
+                return { outcome: 'invalid-result', candidateCount: ids.length, removedCount: 0 };
+            return { outcome: 'pruned', candidateCount: ids.length, removedCount: result.removedStateIds.length };
+        }
+        catch {
+            return { outcome: 'failed', candidateCount: ids.length, removedCount: 0 };
+        }
+    },
     onChatMutated(handler) {
         const context = this.context;
         const eventNames = [

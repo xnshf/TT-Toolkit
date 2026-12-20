@@ -84,7 +84,9 @@ function clearReasoning(extra) {
     delete extra.reasoning_type;
     delete extra.reasoning_duration;
 }
-function applyPlan(chat, plan) {
+function applyPlan(chat, plan, metadata) {
+    if (plan.changes.some(change => change.clearSwipesPatch) && !isRecord(metadata))
+        throw new ToolkitError('HOST_CHAT_METADATA_UNAVAILABLE', '当前聊天 metadata 不可用，未清除候选，请重载聊天后重试。');
     for (const change of plan.changes) {
         const raw = chat[change.messageIndex];
         for (const patch of change.bodyPatches) {
@@ -101,8 +103,50 @@ function applyPlan(chat, plan) {
             if (Array.isArray(raw.swipe_info))
                 raw.swipe_info = [raw.swipe_info[currentSwipe]];
             raw.swipe_id = 0;
+            metadata.tainted = true;
         }
     }
+}
+function collectAgentStateIds(plan) {
+    const ids = [];
+    const seen = new Set();
+    for (const change of plan.changes) {
+        for (const id of change.clearSwipesPatch?.removedAgentStateIds ?? []) {
+            if (seen.has(id))
+                continue;
+            seen.add(id);
+            ids.push(id);
+        }
+    }
+    return ids;
+}
+async function cleanupAgentStates(host, plan, log) {
+    const ids = collectAgentStateIds(plan);
+    if (!ids.length)
+        return { outcome: 'none', candidateCount: 0, removedCount: 0 };
+    let raw;
+    if (typeof host.pruneChatAgentStates !== 'function')
+        raw = { outcome: 'api-missing', candidateCount: ids.length, removedCount: 0 };
+    else {
+        try {
+            raw = await host.pruneChatAgentStates(plan.identity, ids);
+        }
+        catch {
+            raw = { outcome: 'failed', candidateCount: ids.length, removedCount: 0 };
+        }
+    }
+    const allowed = ['none', 'pruned', 'group-unsupported', 'api-missing', 'invalid-result', 'failed'];
+    const outcome = allowed.includes(raw?.outcome) ? raw.outcome : 'failed';
+    const removedCount = Number.isSafeInteger(raw?.removedCount) && raw.removedCount >= 0 ? raw.removedCount : 0;
+    const result = { outcome, candidateCount: ids.length, removedCount };
+    if (outcome !== 'pruned') {
+        log?.warn('chat.agent_states_unpruned', { data: {
+            operation: 'cleaner.agent-state-cleanup', stage: 'agent-state-prune', code: 'AGENT_STATE_PRUNE_INCOMPLETE',
+            reason: outcome, candidateCount: ids.length, sourceLocation: 'chat-cleaner/transaction.js:cleanupAgentStates',
+            outcome: 'chat-saved-agent-state-may-remain', nextAction: 'check-or-remove-agent-state-with-host',
+        } });
+    }
+    return result;
 }
 export function assertGenerationIdle(host, superseded = false, saved = false) {
     if (superseded || host.isGenerationInProgress()) {
@@ -123,18 +167,19 @@ function refreshFailure(error) {
     if (isCommitConflict(error))
         return commitConflict(error, true);
     const saved = '宿主已返回正文保存成功，清洗进度未更新。';
-    return new ToolkitError('CLEANER_REFRESH_FAILED', `${saved}聊天刷新未完成，请核对原聊天并重新预览。`);
+    return new ToolkitError('CLEANER_REFRESH_FAILED', `${saved}聊天界面刷新未完成，请核对原聊天并重新预览。`);
 }
 export async function commitOperation(host, plan, log, checkWrite = saved => assertGenerationIdle(host, false, saved)) {
     const chatAlias = log ? host.chatAlias(plan.identity.stableId) : undefined;
     log?.debug('transaction.validating', { data: { chatAlias, changedMessages: plan.changes.length } });
     checkWrite(false);
     await host.assertIdentity(plan.identity.stableId, plan.identity.ref);
-    const chat = host.context.chat;
+    const context = host.context;
+    const chat = context.chat;
     validatePlan(chat, plan);
     checkWrite(false);
     // No await between the final checks, the canonical mutation, and save dispatch.
-    applyPlan(chat, plan);
+    applyPlan(chat, plan, context.chatMetadata);
     try {
         await host.saveCurrentChat();
     }
@@ -157,6 +202,7 @@ export async function commitOperation(host, plan, log, checkWrite = saved => ass
         }[recovery];
         throw new ToolkitError('SAVE_FAILED', `聊天保存失败：${detail}。`, { recovery });
     }
+    const agentStateCleanup = await cleanupAgentStates(host, plan, log);
     try {
         await host.assertIdentity(plan.identity.stableId, plan.identity.ref);
     }
@@ -165,11 +211,12 @@ export async function commitOperation(host, plan, log, checkWrite = saved => ass
     }
     checkWrite(true);
     try {
-        await host.reloadCurrentChat();
+        await host.refreshChangedMessages(plan.identity, plan.changes.map(change => change.messageIndex));
     }
     catch (error) {
         throw refreshFailure(error);
     }
     log?.info('transaction.persisted', { data: { chatAlias, changedMessages: plan.changes.length }, sensitive: { chatIdentity: plan.identity } });
+    return { agentStateCleanup };
 }
 export const transactionInternals = { validatePlan, applyPlan };

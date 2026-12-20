@@ -15,6 +15,15 @@ export function defaultChatRange(model) {
     return end === 0 ? { start: 0, end: 0 } : { start: Math.max(1, end - 19), end };
 }
 
+export function clampChatRange(model, start, end) {
+    const total = model.items.length;
+    if (total === 0)
+        return { start: 0, end: 0 };
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start || start > total)
+        return defaultChatRange(model);
+    return { start, end: Math.min(end, total) };
+}
+
 export function selectChatRange(model, start, end) {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start || end > model.items.length) {
         throw new ToolkitError('INVALID_RANGE', `楼层范围必须满足 1 ≤ 起始楼层 ≤ 截止楼层 ≤ ${model.items.length}`, { start, end, totalMessages: model.items.length, field: 'range', sourceLocation: 'chat-viewer/model.js' });

@@ -5,8 +5,34 @@ const RULE_KEYS = ['id', 'enabled', 'start', 'end'];
 const AUTO_KEYS = ['enabled', 'keepAssistant', 'keepUser'];
 const PROGRESS_KEYS = [
     'schemaVersion', 'stableChatId', 'assistantThrough', 'userThrough', 'rulesFingerprint',
-    'lastSuccessfulAt',
+    'lastSuccessfulAt', 'coldRetries',
 ];
+const COLD_RETRY_KEYS = ['index', 'role', 'fingerprint', 'attempts'];
+function parseColdRetries(value) {
+    if (!Array.isArray(value))
+        throw new ToolkitError('INVALID_PROGRESS', 'coldRetries 必须是数组');
+    const seen = new Set();
+    return value.map((entry, index) => {
+        if (!isRecord(entry))
+            throw new ToolkitError('INVALID_PROGRESS', `coldRetries[${index}] 必须是对象`);
+        exactKeys(entry, COLD_RETRY_KEYS, `coldRetries[${index}]`);
+        const messageIndex = integer(entry.index, `coldRetries[${index}].index`, 0);
+        if (seen.has(messageIndex))
+            throw new ToolkitError('INVALID_PROGRESS', 'coldRetries 包含重复楼层');
+        seen.add(messageIndex);
+        if (entry.role !== 'assistant' && entry.role !== 'user')
+            throw new ToolkitError('INVALID_PROGRESS', `coldRetries[${index}].role 必须是 assistant 或 user`);
+        const fingerprint = string(entry.fingerprint, `coldRetries[${index}].fingerprint`);
+        if (!/^[0-9a-f]{8}$/.test(fingerprint))
+            throw new ToolkitError('INVALID_PROGRESS', `coldRetries[${index}].fingerprint 必须是 8 位小写十六进制`);
+        return {
+            index: messageIndex,
+            role: entry.role,
+            fingerprint,
+            attempts: integer(entry.attempts, `coldRetries[${index}].attempts`, 1),
+        };
+    });
+}
 export function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -101,6 +127,7 @@ export function createDefaultProgress() {
         userThrough: -1,
         rulesFingerprint: '',
         lastSuccessfulAt: null,
+        coldRetries: [],
     };
 }
 export function parseProgress(value) {
@@ -110,7 +137,7 @@ export function parseProgress(value) {
         throw new ToolkitError('INVALID_PROGRESS', '聊天清洗进度必须是对象');
     if (value.schemaVersion !== 2)
         throw new ToolkitError('UNSUPPORTED_SCHEMA', `不支持的聊天清洗进度版本：${String(value.schemaVersion)}`);
-    exactKeys(value, PROGRESS_KEYS, '聊天清洗进度');
+    exactKeys(value, Object.hasOwn(value, 'coldRetries') ? PROGRESS_KEYS : PROGRESS_KEYS.filter(key => key !== 'coldRetries'), '聊天清洗进度');
     if (value.stableChatId !== null && typeof value.stableChatId !== 'string')
         throw new ToolkitError('INVALID_PROGRESS', 'stableChatId 必须是字符串或 null');
     if (value.lastSuccessfulAt !== null && typeof value.lastSuccessfulAt !== 'string')
@@ -124,5 +151,6 @@ export function parseProgress(value) {
         userThrough: integer(value.userThrough, 'userThrough', -1),
         rulesFingerprint: value.rulesFingerprint,
         lastSuccessfulAt: value.lastSuccessfulAt,
+        coldRetries: Object.hasOwn(value, 'coldRetries') ? parseColdRetries(value.coldRetries) : [],
     };
 }

@@ -85,6 +85,19 @@ describe('chat viewer runtime', () => {
         expect(host.jumpToMessage).not.toHaveBeenCalled();
     });
 
+    it('keeps the previous model and stale flag when a refresh fails', async () => {
+        const host = hostWith([user('one')]);
+        const runtime = new ChatViewerRuntime(host, logger());
+        await runtime.activate();
+        const previous = await runtime.refresh();
+        host.mutate();
+        host.snapshot.mockRejectedValueOnce(new Error('read failed'));
+        await expect(runtime.refresh()).rejects.toThrow('read failed');
+        expect(runtime.state.model).toBe(previous);
+        expect(runtime.state.stale).toBe(true);
+        expect(runtime.state.error).toContain('read failed');
+    });
+
     it('allows append-only changes but rejects switched, edited, or shifted jump targets', async () => {
         const host = hostWith([user('target')]);
         const runtime = new ChatViewerRuntime(host, logger());
