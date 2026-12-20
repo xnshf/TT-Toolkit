@@ -19,9 +19,9 @@ export function dynamicImport(url) {
 }
 export function requireAbi() {
     const abi = window.__TAURITAVERN__;
-    if (!abi?.api?.chat || !abi.api.extension?.store || !abi.api.layout
-        || typeof abi.invoke?.safeInvoke !== 'function') {
-        throw new ToolkitError('HOST_ABI_MISSING', 'TauriTavern 必需 ABI 不可用，TT-Toolkit 已停止初始化。');
+    // 启动核心只依赖扩展存储；聊天、布局、模型传输与 legacy 导出按能力探测。
+    if (!abi?.api?.extension?.store) {
+        throw new ToolkitError('HOST_ABI_MISSING', 'TauriTavern 扩展存储 ABI 不可用，TT-Toolkit 已停止初始化。');
     }
     return abi;
 }

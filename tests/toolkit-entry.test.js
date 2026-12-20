@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TauriTavernHost } from '../src/kernel/host.js';
 import { defaultShellSettings, parseShellSettings } from '../src/kernel/settings.js';
 import { ToolkitError } from '../src/kernel/errors.js';
+import { subscribeSettingsNotices } from '../src/shell/entry.js';
 
 let ShellController;
 let shells = [];
@@ -157,6 +158,21 @@ describe('shell entry switching', () => {
         expect(shell.entryWarning).toContain('已保留悬浮球');
         expect(shell.entryWarning).toContain('升级或更换宿主构建');
         expect(shell.entryWarning).not.toContain('重载宿主');
+        expect(shell.launcherButton.getAttribute('aria-label')).toContain('魔棒入口暂不可用');
+        expect(shell.launcherButton.getAttribute('aria-label')).toContain('升级或更换宿主构建');
+    });
+    it('notifies settings-notice subscribers when warnings are cleared or added', () => {
+        const { shell } = controller();
+        shell.settingsNotices = ['主题设置包含无法识别的值，已回退为“跟随宿主”。请在下方重新选择主题。'];
+        const listener = vi.fn();
+        const unsubscribe = subscribeSettingsNotices(shell, listener);
+        shell.clearSettingsNotice('theme');
+        expect(shell.settingsNotices).toEqual([]);
+        expect(listener).toHaveBeenCalledTimes(1);
+        unsubscribe();
+        shell.reportSettingsIssue({ field: 'theme', expected: 'theme', actualType: 'string', fallback: 'host' });
+        expect(shell.settingsNotices).toHaveLength(1);
+        expect(listener).toHaveBeenCalledTimes(1);
     });
     it('preserves previous entrances and mode on setup or persistence failure, logs safe warn diagnostics', async () => {
         const { shell, host, log } = controller();

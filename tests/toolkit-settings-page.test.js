@@ -13,21 +13,31 @@ afterEach(() => {
 function setup(initial = { mode: 'floating', warning: '' }, initialTheme = 'host') {
     let state = { ...initial };
     let themeState = { theme: initialTheme, scheme: 'dark' };
+    const listeners = new Set();
     const entrySettings = {
         getState: () => ({ ...state }),
         setMode: vi.fn(async mode => { state = { mode, warning: '' }; }),
         resetLayout: vi.fn(),
+        subscribe: vi.fn(listener => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        }),
     };
     const themeSettings = {
         getState: () => ({ ...themeState }),
         setTheme: vi.fn(async theme => { themeState = { theme, scheme: themeState.scheme }; }),
     };
+    const updateEntry = patch => {
+        state = { ...state, ...patch };
+        listeners.forEach(listener => listener());
+    };
+    const setThemeState = next => { themeState = next; };
     const target = document.createElement('div');
     document.body.append(target);
     const dispose = mountToolkitSettingsPage(target, { entrySettings, themeSettings });
     disposers.push(dispose);
     return {
-        target, entrySettings, themeSettings, dispose,
+        target, entrySettings, themeSettings, dispose, updateEntry, setThemeState,
         radio: mode => target.querySelector(`input[value="${mode}"]`),
         save: target.querySelector('.ttk-settings-save'),
         reset: target.querySelector('.ttk-settings-reset'),
@@ -171,6 +181,42 @@ describe('card-based interface and entry settings', () => {
         expect(status.textContent).toContain('未保存');
         expect(save.textContent).toBe('保存入口设置');
         expect(target.textContent).toContain('入口方式与功能设置保持不变');
+    });
+    it('rebuilds fallback warnings after a successful theme switch instead of keeping the mount snapshot', async () => {
+        const themeFallback = '主题设置包含无法识别的值，已回退为“跟随宿主”。请在下方重新选择主题。';
+        const { target, themeRadios, themeSettings, updateEntry, setThemeState } = setup({ mode: 'floating', warning: '', notices: [themeFallback] });
+        const warning = target.querySelector('.ttk-settings-warning');
+        expect(warning.hidden).toBe(false);
+        expect(warning.textContent).toContain('主题设置包含无法识别的值');
+        themeSettings.setTheme.mockImplementationOnce(async theme => {
+            setThemeState({ theme, scheme: 'dark' });
+            updateEntry({ notices: [] });
+        });
+        themeRadios().find(item => item.value === 'slate').click();
+        await vi.waitFor(() => expect(target.querySelector('.ttk-settings-theme-status').textContent).toBe('当前主题：青灰'));
+        expect(warning.hidden).toBe(true);
+        expect(warning.textContent).toBe('');
+    });
+    it('re-reads notice state after a failed theme switch and exposes no unknown error details', async () => {
+        const themeFallback = '主题设置包含无法识别的值，已回退为“跟随宿主”。请在下方重新选择主题。';
+        const { target, themeRadios, themeSettings, updateEntry } = setup({ mode: 'floating', warning: '', notices: [themeFallback] });
+        themeSettings.setTheme.mockImplementationOnce(async () => {
+            updateEntry({ notices: [] });
+            throw new Error('disk full: private detail');
+        });
+        themeRadios().find(item => item.value === 'slate').click();
+        await vi.waitFor(() => expect(target.textContent).toContain('主题切换失败'));
+        expect(target.querySelector('input[value="host"]').checked).toBe(true);
+        expect(target.querySelector('.ttk-settings-warning').hidden).toBe(true);
+        expect(target.textContent).not.toContain('private detail');
+    });
+    it('updates fallback warnings when the shell clears a notice outside the page', () => {
+        const mobileFallback = '手机工作台模式包含无法识别的值，已回退为全屏。';
+        const { target, entrySettings, updateEntry } = setup({ mode: 'floating', warning: '', notices: [mobileFallback] });
+        expect(entrySettings.subscribe).toHaveBeenCalledOnce();
+        expect(target.querySelector('.ttk-settings-warning').hidden).toBe(false);
+        updateEntry({ notices: [] });
+        expect(target.querySelector('.ttk-settings-warning').hidden).toBe(true);
     });
     it('does not remount the page when an in-flight save finishes after navigation', async () => {
         const { target, save, dispose, entrySettings } = setup();

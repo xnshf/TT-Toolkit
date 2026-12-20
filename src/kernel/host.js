@@ -1,4 +1,5 @@
 import { ToolkitError } from './errors.js';
+import { CAPABILITY_IDS, probeHostCapabilities } from './capabilities.js';
 import { CONTEXT_URL, GROUP_URL, SCRIPT_URL, WORLD_INFO_URL, dynamicImport, requireAbi } from './host-abi.js';
 import { entryMethods } from './host-entry.js';
 import { storeMethods } from './host-store.js';
@@ -15,9 +16,12 @@ export class TauriTavernHost {
     groupModule;
     worldInfoModule;
     extensionsModule;
+    capabilities = new Set();
     log = null;
     chatAliases = new Map();
     setLogger(log) { this.log = log; }
+    supportsCapability(id) { return this.capabilities.has(id); }
+    missingCapabilities(required = []) { return [...required].filter(id => !this.supportsCapability(id)); }
     chatAlias(stableId) {
         let alias = this.chatAliases.get(stableId);
         if (!alias) {
@@ -30,22 +34,36 @@ export class TauriTavernHost {
         this.abi = requireAbi();
         if (this.abi.ready)
             await this.abi.ready;
+        const importer = this.dynamicImport ?? dynamicImport;
+        const loadModule = async url => {
+            try {
+                return await importer(url);
+            }
+            catch {
+                // A missing legacy module degrades only features that require its capabilities.
+                return null;
+            }
+        };
         [this.contextModule, this.scriptModule, this.groupModule, this.worldInfoModule] = await Promise.all([
-            dynamicImport(CONTEXT_URL),
-            dynamicImport(SCRIPT_URL),
-            dynamicImport(GROUP_URL),
-            dynamicImport(WORLD_INFO_URL),
+            loadModule(CONTEXT_URL),
+            loadModule(SCRIPT_URL),
+            loadModule(GROUP_URL),
+            loadModule(WORLD_INFO_URL),
         ]);
-        if (typeof this.contextModule.getContext !== 'function'
-            || typeof this.scriptModule.saveChat !== 'function'
-            || typeof this.scriptModule.reloadCurrentChat !== 'function'
-            || typeof this.groupModule.saveGroupChat !== 'function'
-            || typeof this.worldInfoModule.loadWorldInfo !== 'function'
-            || typeof this.worldInfoModule.saveWorldInfo !== 'function') {
-            throw new ToolkitError('HOST_EXPORT_MISSING', 'TauriTavern 必需 legacy 导出不可用，TT-Toolkit 已停止初始化。');
-        }
+        this.capabilities = probeHostCapabilities({
+            abi: this.abi,
+            contextModule: this.contextModule,
+            scriptModule: this.scriptModule,
+            groupModule: this.groupModule,
+            worldInfoModule: this.worldInfoModule,
+        });
     }
     get context() {
+        if (typeof this.contextModule?.getContext !== 'function') {
+            throw new ToolkitError('HOST_CAPABILITY_MISSING', '当前 TauriTavern 缺少聊天上下文能力。', {
+                capabilities: [CAPABILITY_IDS.CHAT_CONTEXT],
+            });
+        }
         const context = this.contextModule.getContext();
         if (!Array.isArray(context.chat))
             throw new ToolkitError('NO_CHAT', '当前没有可用聊天。');

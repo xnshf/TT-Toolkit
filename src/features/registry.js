@@ -36,6 +36,7 @@ export const featureDefinitions = [{
         description: '按对话楼层范围查看、搜索并跳转当前聊天。',
         icon: '🔎',
         order: 20,
+        requires: ['chat-context', 'chat-api'],
         load: async (context) => (await import('./chat-viewer/index.js')).createChatViewerFeature(context),
     }, {
         id: 'chat-cleaner',
@@ -44,6 +45,7 @@ export const featureDefinitions = [{
         description: '永久移除指定正文区段与原生 reasoning。',
         icon: '🧹',
         order: 10,
+        requires: ['chat-context', 'chat-api', 'chat-group', 'chat-save-character', 'chat-save-group', 'chat-reload', 'chat-generation-status'],
         load: async (context) => (await import('./chat-cleaner/index.js')).createChatCleanerFeature(context),
     }, {
         id: 'chat-exporter',
@@ -52,6 +54,7 @@ export const featureDefinitions = [{
         description: '将当前聊天整理为 Markdown 或纯文本文档。',
         icon: '📄',
         order: 30,
+        requires: ['chat-context', 'chat-api'],
         load: async (context) => (await import('./chat-exporter/index.js')).createChatExporterFeature(context),
     }, {
         id: 'prompt-viewer',
@@ -61,6 +64,7 @@ export const featureDefinitions = [{
         icon: '🔬',
         order: 10,
         defaultEnabled: false,
+        requires: ['chat-context'],
         load: async (context) => (await import('./prompt-viewer/index.js')).createPromptViewerFeature(context),
     }, {
         id: 'world-info-editor',
@@ -70,6 +74,7 @@ export const featureDefinitions = [{
         icon: '📚',
         order: 5,
         defaultEnabled: true,
+        requires: ['chat-context', 'world-info-module', 'world-info-write'],
         load: async (context) => (await import('./world-info-editor/index.js')).createWorldInfoEditorFeature(context),
     }, {
         id: 'world-info-images',
@@ -79,6 +84,7 @@ export const featureDefinitions = [{
         icon: '🖼️',
         order: 7,
         defaultEnabled: true,
+        requires: ['chat-context', 'world-info-module', 'world-info-write'],
         load: async (context) => (await import('./world-info-images/index.js')).createWorldInfoImagesFeature(context),
     }, {
         id: 'world-info-ai',
@@ -88,6 +94,7 @@ export const featureDefinitions = [{
         defaultEnabled: false,
         icon: '🧭',
         order: 10,
+        requires: ['chat-context', 'chat-api', 'chat-group', 'chat-generation-status', 'world-info-module', 'world-info-write'],
         load: async (context) => (await import('./world-info-ai/index.js')).createWorldInfoAiFeature(context),
     }, {
         id: 'prompt-conflict',
@@ -97,6 +104,7 @@ export const featureDefinitions = [{
         icon: '⚖️',
         order: 20,
         defaultEnabled: false,
+        requires: ['chat-context', 'chat-api', 'world-info-module'],
         load: async (context) => (await import('./prompt-conflict/index.js')).createPromptConflictFeature(context),
     }];
 

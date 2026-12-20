@@ -172,8 +172,40 @@ describe('leaving a feature with unsaved work', () => {
     });
 });
 
-describe('shared feature header and tabs', () => {
-    it('places the heading and switch in the same header row with description below', () => {
+describe('navigation failures', () => {
+    it('shows a recoverable page when the initial feature fails to mount', async () => {
+        const target = document.createElement('div');
+        const log = { warn: vi.fn() };
+        const broken = feature({ id: 'broken', mount: async () => { throw new Error('private detail'); } });
+        const app = mountToolkitApp(target, props([broken], { initialRoute: 'broken', log }));
+        await vi.waitFor(() => expect(target.querySelector('.callout.danger')).not.toBeNull());
+        expect(target.textContent).toContain('功能加载失败');
+        expect(log.warn).toHaveBeenCalledWith('navigation.feature_mount_failed', { data: expect.objectContaining({
+            featureId: 'broken', reasonCode: 'NAVIGATION_FEATURE_MOUNT_FAILED', result: 'page_unavailable',
+        }) });
+        expect(JSON.stringify(log.warn.mock.calls)).not.toContain('private detail');
+        app.unmount();
+    });
+
+    it('keeps navigation working and shows a visible note when saving the route fails', async () => {
+        const target = document.createElement('div');
+        const log = { warn: vi.fn() };
+        const appProps = props([feature()], { log, setRoute: vi.fn(async () => { throw new Error('private storage detail'); }) });
+        const app = mountToolkitApp(target, appProps);
+        target.querySelector('[data-category-id="chat-data"]').click();
+        await vi.waitFor(() => expect(target.querySelector('[data-test="chat-cleaner"]')).not.toBeNull());
+        const warning = target.querySelector('.layout-warning');
+        await vi.waitFor(() => expect(warning.hidden).toBe(false));
+        expect(warning.textContent).toContain('最近路由未能保存');
+        expect(log.warn).toHaveBeenCalledWith('navigation.route_save_failed', { data: expect.objectContaining({
+            reasonCode: 'ROUTE_SETTINGS_SAVE_FAILED', result: 'route_applied_not_saved', route: 'chat-cleaner',
+        }) });
+        expect(JSON.stringify(log.warn.mock.calls)).not.toContain('private storage detail');
+        app.unmount();
+    });
+});
+
+describe('shared feature header and tabs', () => {    it('places the heading and switch in the same header row with description below', () => {
         const onChange = vi.fn();
         const header = featureHeader({
             eyebrow: '提示词',

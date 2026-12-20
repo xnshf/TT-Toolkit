@@ -1,9 +1,12 @@
-import { parseShellSettings, validateEntryMode, validateTheme, DEFAULT_WORKSPACE_SIZE, WORKSPACE_SIZES, defaultMobileWorkspace } from '../kernel/settings.js';
+import { parseShellSettings, validateTheme, DEFAULT_WORKSPACE_SIZE, WORKSPACE_SIZES, defaultMobileWorkspace } from '../kernel/settings.js';
 import { errorKind, ToolkitError } from '../kernel/errors.js';
 import { installKeyboardInset } from '../ui/keyboard.js';
 import { applyThemeDocument } from '../ui/theme.js';
 import { mountLauncher, mountWorkbench } from './mount.js';
-import { MIN_FLOATING_HEIGHT, MIN_FLOATING_WIDTH, clampPoint } from './pointer.js';
+import { clampPoint } from './pointer.js';
+import { insetBounds, setStyleIfChanged, workspacePlacement } from './layout.js';
+import { applyEntryMode, hasSettingsNoticeField, markEntryWarning, notifySettingsNotices, setEntryMode, settingsNoticeMessage } from './entry.js';
+import { recordActivationFailure } from './availability.js';
 import { measureSafeArea, mobile } from './viewport.js';
 
 const SETTINGS_KEY = 'shell-settings-v1';
@@ -15,6 +18,8 @@ export class ShellController {
   version;
   settings;
   enabled = {};
+  // 用户偏好（enabled）之外的本次运行状态：启动/切换激活失败只标记这里，不回写偏好。
+  runtimeUnavailable = {};
   launcher;
   launcherButton;
   wandEntry = null;
@@ -23,15 +28,20 @@ export class ShellController {
   overlay;
   iframe;
   workspace;
-  safeBottom = 0;
   safeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+  safeInsetsCached = null;
   safeAreaObserver = null;
   handleViewportChange = null;
+  viewportFrame = null;
+  viewportCancel = null;
+  saveTimer = null;
   themeBridge = null;
   hostScheme = 'dark';
   settingsNotices = [];
   disposeHostKeyboardInset = null;
   disposeFrameKeyboardInset = null;
+  backgroundInert = null;
+  handleHostKeyDown = null;
   disposeLauncherDrag = null;
   disposeWorkspaceDrag = null;
   disposeWorkspaceResize = null;
@@ -54,9 +64,21 @@ export class ShellController {
     // 宿主自身的 color-scheme 不改，避免影响宿主原生控件外观。
     applyThemeDocument(document, this.settings.theme, this.hostScheme, { colorScheme: false });
     this.safeInsets = measureSafeArea();
-    this.safeBottom = this.safeInsets.bottom;
-    this.handleViewportChange = () => this.syncViewport();
+    this.safeInsetsCached = this.safeInsets;
+    this.handleViewportChange = () => {
+      this.safeInsetsCached = null;
+      this.scheduleViewportSync();
+    };
     window.addEventListener('resize', this.handleViewportChange);
+    // 焦点偶尔落到宿主文档（例如浏览器把 Tab 移出 iframe）时仍能按 Esc 关闭。
+    this.handleHostKeyDown = event => {
+      if (this.overlay?.style.display === 'none' || event.key !== 'Escape' || event.isComposing || event.keyCode === 229)
+        return;
+      if (document.querySelector('dialog[open]'))
+        return;
+      void this.closeWorkbench();
+    };
+    document.addEventListener('keydown', this.handleHostKeyDown);
     this.safeAreaObserver = new MutationObserver(this.handleViewportChange);
     this.safeAreaObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
     // 软键盘只压缩可视视口：把被遮挡高度发布为 --ttk-keyboard-inset 供工具页避让。
@@ -66,7 +88,7 @@ export class ShellController {
     }
     for (const feature of this.features) {
       if (feature.activationPhase === 'bootstrap' && this.enabled[feature.id]) {
-        await this.activateStartupFeature(feature);
+        await this.activateStartupFeature(feature, 'bootstrap');
       }
     }
     this.log.info('initializing', {
@@ -75,22 +97,30 @@ export class ShellController {
     this.mountLauncher();
     await this.mountWorkbench();
     try {
-      await this.applyEntryMode(this.settings.entryMode);
+      await applyEntryMode(this, this.settings.entryMode);
     } catch (error) {
       // 缺少宿主导出属于宿主构建能力缺失，不能引导用户重载宿主。
-      const recovery = error?.code === 'HOST_WAND_EXPORT_MISSING'
-        ? '当前 TauriTavern 构建不提供魔棒菜单接口，请升级或更换宿主构建后重试。'
-        : '请在“设置 / 界面与入口”重试，或重载宿主。';
-      this.entryWarning = `魔棒入口暂不可用，已保留悬浮球供你打开工具箱。${recovery}`;
-      this.logEntryFailure(error, 'initialize', 'floating_retained');
-      this.launcherButton.title = this.entryWarning;
+      markEntryWarning(this, error);
     }
     for (const feature of this.features) {
       if (feature.activationPhase !== 'bootstrap' && this.enabled[feature.id]) {
-        await this.activateStartupFeature(feature);
+        await this.activateStartupFeature(feature, 'startup');
       }
     }
-    await this.persist();
+    if (Object.keys(this.runtimeUnavailable).length > 0)
+      await this.app?.refreshFeatureStatus?.();
+    try {
+      await this.persist();
+    } catch (error) {
+      // 此时界面已完整挂载，失败只影响设置落盘，不升级为初始化失败。
+      this.log.warn('settings.save_failed', { data: {
+        operation: 'shell.initialize', phase: 'persist', sourceLocation: 'src/shell/controller.js',
+        reasonCode: 'SHELL_SETTINGS_SAVE_FAILED', field: SETTINGS_KEY, expected: 'successful-json-write',
+        actualType: error instanceof Error ? 'Error' : typeof error,
+        result: 'shell_initialized_not_saved', recoveryAction: 'retry_layout_save',
+      } });
+      this.app?.setLayoutWarning('设置保存失败，本次修改在重启后可能丢失。请点击“重试保存布局”。');
+    }
     this.log.info('initialized', {
       data: {
         enabledFeatures: Object.entries(this.enabled)
@@ -100,19 +130,33 @@ export class ShellController {
     });
   }
 
-  async activateStartupFeature(feature) {
+  async activateStartupFeature(feature, phase = 'startup') {
     try {
       await feature.activate();
+      delete this.runtimeUnavailable[feature.id];
       this.log.info('feature.activated', {
         data: { featureId: feature.id, phase: feature.activationPhase },
       });
     } catch (error) {
-      this.log.error('feature.activation_failed', {
-        data: { featureId: feature.id, operation: 'feature.activate', ...errorKind(error) },
-        sensitive: { error },
-      });
-      console.error(`[TT-Toolkit] Feature ${feature.id} failed to activate`, error);
-      this.enabled[feature.id] = false;
+      recordActivationFailure(this, feature.id, phase, error);
+    }
+  }
+
+  // 偏好仍为启用时由界面上的恢复入口重试激活；不改写用户的启用偏好。
+  async retryFeatureActivation(id) {
+    const feature = this.features.find(item => item.id === id);
+    if (!feature || !this.enabled[id])
+      return false;
+    if (!this.runtimeUnavailable[id])
+      return true;
+    try {
+      await feature.activate();
+      delete this.runtimeUnavailable[id];
+      this.log.info('feature.activated', { data: { featureId: id, phase: 'retry' } });
+      return true;
+    } catch (error) {
+      recordActivationFailure(this, id, 'retry', error);
+      return false;
     }
   }
 
@@ -127,15 +171,11 @@ export class ShellController {
   // 持久化设置里的枚举取值异常只影响外观，已由 kernel 回退到安全默认。
   // 这里负责把它变成可定位的 warn 和用户可见提示，不假设异常内容。
   reportSettingsIssue(issue) {
-    const messages = {
-      'workspace.mobile.mode': '手机工作台模式包含无法识别的值，已回退为全屏。',
-      theme: '主题设置包含无法识别的值，已回退为“跟随宿主”。请在下方重新选择主题。',
-      entryMode: '入口方式设置包含无法识别的值，已回退为“悬浮球”。',
-      'workspace.size': '工作台尺寸档位包含无法识别的值，已回退为“标准”。',
-    };
-    const message = messages[issue.field] ?? '部分界面设置包含无法识别的值，已回退为默认值。';
-    if (!this.settingsNotices.includes(message))
+    const message = settingsNoticeMessage(issue.field);
+    if (!this.settingsNotices.includes(message)) {
       this.settingsNotices.push(message);
+      notifySettingsNotices(this);
+    }
     this.log.warn('settings.value_unrecognized', {
       data: {
         operation: 'shell.parseSettings', phase: 'parse', sourceLocation: 'src/kernel/settings.js',
@@ -148,18 +188,13 @@ export class ShellController {
   }
 
   clearSettingsNotice(field) {
-    const messages = {
-      'workspace.mobile.mode': '手机工作台模式包含无法识别的值，已回退为全屏。',
-      theme: '主题设置包含无法识别的值，已回退为“跟随宿主”。请在下方重新选择主题。',
-      entryMode: '入口方式设置包含无法识别的值，已回退为“悬浮球”。',
-      'workspace.size': '工作台尺寸档位包含无法识别的值，已回退为“标准”。',
-    };
-    const message = messages[field];
-    if (!message)
+    if (!hasSettingsNoticeField(field))
       return;
-    const index = this.settingsNotices.indexOf(message);
-    if (index >= 0)
+    const index = this.settingsNotices.indexOf(settingsNoticeMessage(field));
+    if (index >= 0) {
       this.settingsNotices.splice(index, 1);
+      notifySettingsNotices(this);
+    }
   }
 
   // 把主题同时写到宿主文档（悬浮球）与工作台 iframe。
@@ -201,61 +236,8 @@ export class ShellController {
     mountLauncher(this);
   }
 
-  logEntryFailure(error, phase, result) {
-    // 恢复动作随原因区分：缺少宿主导出只能换宿主构建，重载宿主不会恢复。
-    const diagnostics = {
-      HOST_WAND_EXPORT_MISSING: { field: 'extensions.ensureExtensionsUiReady/showHideExtensionsMenu', expected: 'function', actualType: 'missing-function', recoveryAction: 'upgrade_or_replace_host_build' },
-      HOST_WAND_DOM_MISSING: { field: '#extensionsMenu/#extensionsMenuButton', expected: 'existing-dom-elements', actualType: 'missing-element', recoveryAction: 'retry_settings_or_reload' },
-      HOST_WAND_ENTRY_DUPLICATE: { field: '#tt-toolkit-wand-entry', expected: 'absent-before-mount', actualType: 'existing-element', recoveryAction: 'reload_host_then_retry' },
-      ENTRY_SETTINGS_SAVE_FAILED: { field: 'shell-settings-v1', expected: 'successful-json-write', actualType: 'failed-write', recoveryAction: 'retry_settings_or_reload' },
-    };
-    const known = Object.hasOwn(diagnostics, error?.code);
-    this.log.warn('entry.failed', { data: {
-      operation: 'shell.entry', phase, sourceLocation: 'src/shell/controller.js',
-      reasonCode: known ? error.code : 'ENTRY_SETUP_FAILED',
-      ...(known ? diagnostics[error.code] : { field: 'entryMode', expected: 'floating|wand|both', actualType: error instanceof Error ? 'Error' : typeof error, recoveryAction: 'retry_settings_or_reload' }),
-      result,
-      hostAbiVersion: this.host.hostAbiVersion?.() ?? null,
-    } });
-  }
-
-  async applyEntryMode(mode, save = false) {
-    validateEntryMode(mode);
-    let prepared = this.wandEntry;
-    if (mode !== 'floating' && !prepared) {
-      prepared = await this.host.mountToolkitWandEntry(focusTarget => this.openWorkbench(focusTarget));
-    }
-    if (save) {
-      const previous = this.settings.entryMode;
-      this.settings.entryMode = mode;
-      try {
-        await this.persist();
-      } catch {
-        this.settings.entryMode = previous;
-        if (prepared !== this.wandEntry) prepared?.dispose();
-        throw new ToolkitError('ENTRY_SETTINGS_SAVE_FAILED', '入口设置保存失败，原入口已保留。请重试。');
-      }
-    }
-    if (mode === 'floating') {
-      this.wandEntry?.dispose();
-      this.wandEntry = null;
-    } else {
-      this.wandEntry = prepared;
-    }
-    this.launcher.style.setProperty('display', mode === 'wand' ? 'none' : 'block', 'important');
-    this.entryWarning = '';
-    this.launcherButton.title = '打开 TT-Toolkit';
-  }
-
   async setEntryMode(mode) {
-    try {
-      await this.applyEntryMode(mode, true);
-      this.clearSettingsNotice('entryMode');
-      this.log.info('entry.changed', { data: { entryMode: mode, result: 'applied' } });
-    } catch (error) {
-      this.logEntryFailure(error, 'change', 'previous_entry_retained');
-      throw error;
-    }
+    return setEntryMode(this, mode);
   }
 
   launcherPoint() {
@@ -263,17 +245,53 @@ export class ShellController {
       ?? { x: 18, y: Math.max(80, innerHeight * 0.55) };
   }
 
+  // 悬浮球避开四边安全区；挂载、视口同步、重置与拖动共用同一范围。
+  launcherBounds() {
+    return insetBounds(this.safeInsets, { innerWidth, innerHeight });
+  }
+
+  // 同一帧内的连续 resize/安全区变更合并为一次测量与写入。
+  scheduleViewportSync() {
+    if (this.viewportFrame !== null)
+      return;
+    const run = () => {
+      this.viewportFrame = null;
+      this.viewportCancel = null;
+      this.syncViewport({ refresh: false });
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      this.viewportCancel = () => window.cancelAnimationFrame?.(this.viewportFrame);
+      this.viewportFrame = window.requestAnimationFrame(run);
+    } else {
+      this.viewportCancel = () => clearTimeout(this.viewportFrame);
+      this.viewportFrame = setTimeout(run, 16);
+    }
+  }
+
+  cancelViewportSync() {
+    if (this.viewportFrame === null)
+      return;
+    this.viewportCancel?.();
+    this.viewportFrame = null;
+    this.viewportCancel = null;
+  }
+
   // 视口变化(旋转、分屏、跨断点):重测安全区,重新约束悬浮球与工作台。
-  syncViewport() {
-    this.safeInsets = measureSafeArea();
-    this.safeBottom = this.safeInsets.bottom;
+  syncViewport({ refresh = true } = {}) {
+    if (refresh || !this.safeInsetsCached)
+      this.safeInsetsCached = measureSafeArea();
+    this.safeInsets = this.safeInsetsCached;
     const root = this.iframe?.contentDocument?.documentElement;
     // iframe 不继承宿主契约；只桥接安全区输入，宽高由 CSS 四边约束。
-    for (const [side, value] of Object.entries(this.safeInsets))
-      root?.style.setProperty(`--ttk-safe-${side}`, `${value}px`);
-    const safe = clampPoint(this.launcherPoint(), LAUNCHER_SIZE, LAUNCHER_SIZE, 8, 8 + this.safeBottom);
-    this.launcher?.style.setProperty('left', `${safe.x}px`, 'important');
-    this.launcher?.style.setProperty('top', `${safe.y}px`, 'important');
+    if (root) {
+      for (const [side, value] of Object.entries(this.safeInsets))
+        setStyleIfChanged(root, `--ttk-safe-${side}`, `${value}px`);
+    }
+    const safe = clampPoint(this.launcherPoint(), LAUNCHER_SIZE, LAUNCHER_SIZE, 8, 8, this.launcherBounds());
+    if (this.launcher) {
+      setStyleIfChanged(this.launcher, 'left', `${safe.x}px`, 'important');
+      setStyleIfChanged(this.launcher, 'top', `${safe.y}px`, 'important');
+    }
     if (this.workspace && this.overlay.style.display !== 'none')
       this.applyWorkspaceSize();
   }
@@ -293,13 +311,20 @@ export class ShellController {
         await feature.deactivate();
       }
     } catch (error) {
-      this.log.error(value ? 'feature.activation_failed' : 'feature.deactivation_failed', {
-        data: { featureId: id, operation: value ? 'feature.activate' : 'feature.deactivate', ...errorKind(error) },
-        sensitive: { error },
-      });
+      if (value) {
+        recordActivationFailure(this, id, 'toggle', error);
+      } else {
+        this.log.warn('feature.deactivation_failed', { data: {
+          featureId: id, operation: 'feature.deactivate', phase: 'toggle', sourceLocation: 'src/shell/controller.js',
+          reasonCode: 'FEATURE_DEACTIVATE_FAILED', field: `features.${id}`,
+          expected: 'feature-deactivate-resolves', ...errorKind(error),
+          result: 'preference_unchanged', recoveryAction: 'retry_toggle_from_feature_page',
+        } });
+      }
       throw error;
     }
     this.enabled[id] = value;
+    delete this.runtimeUnavailable[id];
     await this.persist();
     this.log.info('feature.toggled', { data: { featureId: id, enabled: value } });
   }
@@ -311,10 +336,40 @@ export class ShellController {
 
   openWorkbench(focusTarget = this.launcherButton) {
     this.returnFocus = focusTarget;
+    const wasClosed = this.overlay.style.display === 'none';
     // display:none 下尺寸为零；必须先显示，再读取 iframe 与窗口的实际尺寸。
     this.overlay.style.setProperty('display', 'block', 'important');
+    if (wasClosed)
+      this.setBackgroundInert(true);
     this.syncViewport();
     this.iframe?.contentWindow?.focus();
+  }
+
+  // 打开期间隔离遮罩后的宿主页面与悬浮球；关闭时恢复打开前的状态。
+  setBackgroundInert(inert) {
+    if (inert) {
+      if (this.backgroundInert)
+        return;
+      this.backgroundInert = new Map();
+      for (const element of [document.body, this.launcher]) {
+        if (!element)
+          continue;
+        this.backgroundInert.set(element, element.hasAttribute('inert'));
+        element.inert = true;
+        element.setAttribute('inert', '');
+      }
+      return;
+    }
+    if (!this.backgroundInert)
+      return;
+    for (const [element, hadInert] of this.backgroundInert) {
+      element.inert = hadInert;
+      if (hadInert)
+        element.setAttribute('inert', '');
+      else
+        element.removeAttribute('inert');
+    }
+    this.backgroundInert = null;
   }
 
   // 关闭前询问当前功能的未保存草稿（询问在 iframe 内进行）；
@@ -322,6 +377,7 @@ export class ShellController {
   async closeWorkbench() {
     if (this.app?.hasLeaveGuard() && !await this.app.requestLeave()) return;
     this.overlay.style.setProperty('display', 'none', 'important');
+    this.setBackgroundInert(false);
     const target = this.launcher.style.display === 'none'
       ? this.wandEntry?.focusTarget
       : (this.returnFocus?.isConnected ? this.returnFocus : this.launcherButton);
@@ -329,45 +385,28 @@ export class ShellController {
   }
 
   workspaceBounds() {
-    const view = this.workspace.ownerDocument.defaultView;
-    const { top, right, bottom, left } = this.safeInsets;
-    return { left, top, width: Math.max(0, view.innerWidth - left - right), height: Math.max(0, view.innerHeight - top - bottom) };
+    return insetBounds(this.safeInsets, this.workspace.ownerDocument.defaultView);
   }
 
   applyWorkspaceSize() {
     const isMobile = mobile();
-    const fullscreen = isMobile && this.settings.workspace.mobile.mode === 'fullscreen';
-    this.workspace.classList.toggle('is-fullscreen', fullscreen);
-    this.workspace.setAttribute('data-tt-mobile-surface', fullscreen ? 'fullscreen-window' : 'free-window');
-    this.app?.updateLayout({ mobile: isMobile, fullscreen });
-    if (fullscreen) {
+    const bounds = this.workspaceBounds();
+    const placement = workspacePlacement(this.settings, { isMobile, bounds });
+    this.workspace.classList.toggle('is-fullscreen', placement.fullscreen);
+    this.workspace.setAttribute('data-tt-mobile-surface', placement.fullscreen ? 'fullscreen-window' : 'free-window');
+    this.app?.updateLayout({ mobile: isMobile, fullscreen: placement.fullscreen });
+    if (placement.fullscreen) {
       // 不计算全屏宽高：清除悬浮几何，由 CSS inset 消费四边安全区。
-      for (const property of ['width', 'height', 'left', 'top']) this.workspace.style.removeProperty(property);
+      for (const property of ['width', 'height', 'left', 'top']) {
+        if (this.workspace.style.getPropertyValue(property))
+          this.workspace.style.removeProperty(property);
+      }
       return;
     }
-    const bounds = this.workspaceBounds();
-    const margin = isMobile ? 8 : 12;
-    const sizes = {
-      compact: { width: 720, height: 560 },
-      standard: { width: 900, height: 680 },
-      maximized: { width: bounds.width - 24, height: bounds.height - 24 },
-    };
-    const selected = isMobile
-      ? this.settings.workspace.mobile.size ?? {
-        width: Math.min(560, Math.max(MIN_FLOATING_WIDTH, bounds.width * 0.75)),
-        height: Math.max(MIN_FLOATING_HEIGHT, bounds.height * 0.75),
-      }
-      : sizes[this.settings.workspace.size];
-    this.workspace.style.width = `${Math.max(0, Math.min(Math.max(isMobile ? MIN_FLOATING_WIDTH : 0, selected.width), bounds.width - margin * 2))}px`;
-    this.workspace.style.height = `${Math.max(0, Math.min(Math.max(isMobile ? MIN_FLOATING_HEIGHT : 0, selected.height), bounds.height - margin * 2))}px`;
-    const remembered = isMobile ? this.settings.workspace.mobile.position : this.settings.workspace.position;
-    const centered = {
-      x: bounds.left + (bounds.width - this.workspace.offsetWidth) / 2,
-      y: bounds.top + (bounds.height - this.workspace.offsetHeight) / 2,
-    };
-    const point = clampPoint(remembered ?? centered, this.workspace.offsetWidth, this.workspace.offsetHeight, 8, 8, bounds);
-    this.workspace.style.left = `${point.x}px`;
-    this.workspace.style.top = `${point.y}px`;
+    setStyleIfChanged(this.workspace, 'width', `${placement.width}px`);
+    setStyleIfChanged(this.workspace, 'height', `${placement.height}px`);
+    setStyleIfChanged(this.workspace, 'left', `${placement.point.x}px`);
+    setStyleIfChanged(this.workspace, 'top', `${placement.point.y}px`);
   }
 
   cycleSize() {
@@ -384,7 +423,23 @@ export class ShellController {
     void this.saveLayout();
   }
 
+  scheduleSaveLayout(delay = 200) {
+    this.cancelScheduledSave();
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      void this.saveLayout();
+    }, delay);
+  }
+
+  cancelScheduledSave() {
+    if (this.saveTimer === null)
+      return;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+  }
+
   async saveLayout() {
+    this.cancelScheduledSave();
     try {
       await this.persist();
       this.app?.setLayoutWarning('');
@@ -401,6 +456,11 @@ export class ShellController {
 
   dispose() {
     window.removeEventListener('resize', this.handleViewportChange);
+    this.cancelViewportSync();
+    this.cancelScheduledSave();
+    if (this.handleHostKeyDown)
+      document.removeEventListener('keydown', this.handleHostKeyDown);
+    this.setBackgroundInert(false);
     this.safeAreaObserver?.disconnect();
     this.disposeHostKeyboardInset?.();
     this.disposeHostKeyboardInset = null;
@@ -422,7 +482,7 @@ export class ShellController {
     this.settings.launcher = { desktop: null, mobile: null };
     this.settings.workspace = { position: null, size: DEFAULT_WORKSPACE_SIZE, mobile: defaultMobileWorkspace() };
     this.clearSettingsNotice('workspace.size');
-    const safe = clampPoint(this.launcherPoint(), LAUNCHER_SIZE, LAUNCHER_SIZE, 8, 8 + this.safeBottom);
+    const safe = clampPoint(this.launcherPoint(), LAUNCHER_SIZE, LAUNCHER_SIZE, 8, 8, this.launcherBounds());
     this.launcher.style.setProperty('left', `${safe.x}px`, 'important');
     this.launcher.style.setProperty('top', `${safe.y}px`, 'important');
     this.clearSettingsNotice('workspace.mobile.mode');

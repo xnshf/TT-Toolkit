@@ -104,6 +104,9 @@
 .layout-warning { flex: 0 0 auto; margin: 0; border-radius: 0; }
 .layout-warning[hidden] { display: none; }
 .layout-warning button { margin-left: 8px; }
+.entry-warning { flex: 0 0 auto; margin: 0; border-radius: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.entry-warning[hidden] { display: none; }
+.entry-warning button { flex: 0 0 auto; }
 .workbench-titlebar {
     height: 48px;
     flex: 0 0 auto;
@@ -207,7 +210,7 @@
 .route-announcement { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .workbench main { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 22px 24px; container: ttk-content / inline-size; }
 .workbench:not(.has-feature-navigation) main { grid-column: 1/3; }
-.eyebrow { margin: 0 0 4px; color: var(--ttk-accent); font-size: 11px; font-weight: 650; letter-spacing: .1em; text-transform: uppercase; }
+.eyebrow { margin: 0 0 4px; color: var(--ttk-text); font-size: 11px; font-weight: 650; letter-spacing: .1em; text-transform: uppercase; }
 .overview h1, .feature-header h2 { margin: 0; font-size: 24px; font-weight: 650; letter-spacing: -0.01em; }
 .overview > p { margin: 4px 0 0; color: var(--ttk-muted); line-height: 1.55; }
 .feature-header .feature-description { margin: 0; color: var(--ttk-muted); line-height: 1.5; }
@@ -314,7 +317,8 @@ html[data-ttk-surface] { scrollbar-width: thin; scrollbar-color: var(--ttk-borde
 html[data-ttk-surface] ::selection { background: var(--ttk-accent-soft); }
 html[data-ttk-surface] * { -webkit-tap-highlight-color: transparent; }
 
-html[data-ttk-surface] button { font: inherit; line-height: 1.4; transition: background-color var(--ttk-duration) var(--ttk-ease), border-color var(--ttk-duration) var(--ttk-ease), color var(--ttk-duration) var(--ttk-ease), box-shadow var(--ttk-duration) var(--ttk-ease); }
+/* :where() 让这条通用按钮排版规则保持低特异度，组件自身的字号/字重规则（如标题栏 20px 图标）可以正常覆盖。 */
+:where(html[data-ttk-surface]) button { font: inherit; line-height: 1.4; transition: background-color var(--ttk-duration) var(--ttk-ease), border-color var(--ttk-duration) var(--ttk-ease), color var(--ttk-duration) var(--ttk-ease), box-shadow var(--ttk-duration) var(--ttk-ease); }
 html[data-ttk-surface] :is(input:not([type=checkbox]):not([type=radio]), select, textarea) { box-sizing: border-box; padding: 8px 11px; border: 1px solid var(--ttk-border); border-radius: var(--ttk-radius-sm); background: var(--ttk-inset); color: var(--ttk-text); font: inherit; line-height: 1.45; transition: border-color var(--ttk-duration) var(--ttk-ease), box-shadow var(--ttk-duration) var(--ttk-ease), background-color var(--ttk-duration) var(--ttk-ease); }
 @media (hover: hover) { html[data-ttk-surface] :is(input:not([type=checkbox]):not([type=radio]):not(:disabled), select:not(:disabled), textarea:not(:disabled)):hover { border-color: var(--ttk-border-strong); } }
 html[data-ttk-surface] :is(input:not([type=checkbox]):not([type=radio]), select, textarea):focus { outline: none; border-color: var(--ttk-accent); box-shadow: 0 0 0 2px var(--ttk-accent-soft); }

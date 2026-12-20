@@ -2,6 +2,7 @@ import { installKeyboardInset } from '../ui/keyboard.js';
 import { mountToolkitApp } from '../ui/main.js';
 import { createThemeBridge } from '../ui/theme-bridge.js';
 import { clampPoint, draggable, resizable } from './pointer.js';
+import { subscribeSettingsNotices } from './entry.js';
 import { mobile } from './viewport.js';
 
 export const STYLE_URL = '/scripts/extensions/third-party/TT-Toolkit/style.css';
@@ -28,7 +29,7 @@ export function mountLauncher(shell) {
   root.setAttribute('data-tt-mobile-surface', 'free-window');
   forceTopLayer(root);
   const point = shell.launcherPoint();
-  const safe = clampPoint(point, LAUNCHER_SIZE, LAUNCHER_SIZE, 8, 8 + shell.safeBottom);
+  const safe = clampPoint(point, LAUNCHER_SIZE, LAUNCHER_SIZE, 8, 8, shell.launcherBounds());
   root.style.setProperty('left', `${safe.x}px`, 'important');
   root.style.setProperty('top', `${safe.y}px`, 'important');
   const shadow = root.attachShadow({ mode: 'open' });
@@ -53,9 +54,9 @@ export function mountLauncher(shell) {
     pointValue => {
       if (mobile()) shell.settings.launcher.mobile = pointValue;
       else shell.settings.launcher.desktop = pointValue;
-      void shell.persist();
+      void shell.saveLayout();
     },
-    { onClick: () => shell.toggleWorkbench() },
+    { onClick: () => shell.toggleWorkbench(), bounds: () => shell.launcherBounds() },
   );
 }
 
@@ -64,6 +65,10 @@ export async function mountWorkbench(shell) {
   const overlay = document.createElement('div');
   overlay.id = 'tt-toolkit-overlay';
   overlay.setAttribute('data-tt-mobile-surface', 'backdrop');
+  // 工作台是覆盖宿主视口的模态层；后台内容由外壳设为 inert，读屏器据此得知模态语义。
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', 'TT-Toolkit 工具箱');
   forceTopLayer(overlay);
   overlay.style.setProperty('inset', '0', 'important');
   overlay.style.setProperty('display', 'none', 'important');
@@ -117,6 +122,8 @@ export async function mountWorkbench(shell) {
     version: shell.version,
     features: shell.features,
     enabled: shell.enabled,
+    runtimeUnavailable: shell.runtimeUnavailable,
+    log: shell.log,
     initialRoute: shell.settings.lastRoute,
     entrySettings: {
       getState: () => ({
@@ -126,6 +133,7 @@ export async function mountWorkbench(shell) {
       }),
       setMode: mode => shell.setEntryMode(mode),
       resetLayout: () => shell.resetLayout(),
+      subscribe: listener => subscribeSettingsNotices(shell, listener),
     },
     themeSettings: {
       getState: () => ({ theme: shell.settings.theme, scheme: shell.hostScheme }),
@@ -140,6 +148,7 @@ export async function mountWorkbench(shell) {
       await shell.persist();
     },
     setFeatureEnabled: async (id, value) => shell.setFeatureEnabled(id, value),
+    retryFeatureActivation: id => shell.retryFeatureActivation(id),
   });
   shell.workspace = frameDocument.querySelector('.workbench');
   if (!shell.workspace) throw new Error('工具箱工作台挂载失败');
@@ -168,7 +177,7 @@ export async function mountWorkbench(shell) {
     onResizeEnd: rect => {
       shell.settings.workspace.mobile.position = { x: rect.left, y: rect.top };
       shell.settings.workspace.mobile.size = { width: rect.width, height: rect.height };
-      void shell.saveLayout();
+      shell.scheduleSaveLayout();
     },
   });
 }

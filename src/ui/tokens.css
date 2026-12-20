@@ -59,11 +59,12 @@
 }
 
 /* ---------- 3. 主题调色板 ---------- */
+/* 内置主题的 --ttk-muted 是按该主题正文色与最不利底色求出的固定次要文字色，
+   确保画布/面板/卡片/凹陷四种底色上的对比度均不低于 AA 4.5:1。 */
 
 /* 跟随宿主：表面由宿主模糊底色按层级提亮，文字与强调色直接取宿主主题色。 */
 :root,
 :root[data-ttk-theme="host"] {
-  color-scheme: dark;
   --ttk-bg: var(--ttk-host-tint);
   --ttk-panel: color-mix(in srgb, #fff 3%, var(--ttk-host-tint));
   --ttk-card: color-mix(in srgb, #fff 6%, var(--ttk-host-tint));
@@ -83,13 +84,13 @@
 
 /* 朝霞：调色板取自 daisyUI retro，hex 由 oklch 精确换算。原值见 docs/theme-provenance.md（开发文档，不随分发）。 */
 :root[data-ttk-theme="dawn"] {
-  color-scheme: light;
   --ttk-bg: #e4d8b4;
   --ttk-panel: #dbca9b;
   --ttk-card: #ece3ca;
   --ttk-raised: #ece3ca;
   --ttk-inset: #dbca9b;
   --ttk-text: #793205;
+  --ttk-muted: #854417;
   --ttk-accent: #ff9fa0;
   --ttk-accent-contrast: #801518;
   --ttk-success: #00776f;
@@ -101,13 +102,13 @@
 
 /* 樱雪：调色板取自 daisyUI cupcake，hex 由 oklch 精确换算。原值见 docs/theme-provenance.md（开发文档，不随分发）。 */
 :root[data-ttk-theme="blossom"] {
-  color-scheme: light;
   --ttk-bg: #efeae6;
   --ttk-panel: #e7e2df;
   --ttk-card: #faf7f5;
   --ttk-raised: #faf7f5;
   --ttk-inset: #e7e2df;
   --ttk-text: #291334;
+  --ttk-muted: #6f6073;
   --ttk-accent: #44ebd3;
   --ttk-accent-contrast: #005d58;
   --ttk-success: #00ba7b;
@@ -119,13 +120,13 @@
 
 /* 拿铁：调色板取自 daisyUI caramellatte，hex 由 oklch 精确换算。原值见 docs/theme-provenance.md（开发文档，不随分发）。 */
 :root[data-ttk-theme="latte"] {
-  color-scheme: light;
   --ttk-bg: #feecd3;
   --ttk-panel: #ffd6a7;
   --ttk-card: #fff7ed;
   --ttk-raised: #fff7ed;
   --ttk-inset: #ffd6a7;
   --ttk-text: #7c2808;
+  --ttk-muted: #974c29;
   --ttk-accent: #000000;
   --ttk-accent-contrast: #ffffff;
   --ttk-success: #006044;
@@ -137,13 +138,13 @@
 
 /* 青灰：调色板取自 daisyUI dim，hex 由 oklch 精确换算。原值见 docs/theme-provenance.md（开发文档，不随分发）。 */
 :root[data-ttk-theme="slate"] {
-  color-scheme: dark;
   --ttk-bg: #242933;
   --ttk-panel: #20252e;
   --ttk-card: #2a303c;
   --ttk-raised: #2a303c;
   --ttk-inset: #20252e;
   --ttk-text: #b2ccd6;
+  --ttk-muted: #879ba5;
   --ttk-accent: #9fe88d;
   --ttk-accent-contrast: #091307;
   --ttk-success: #62efbd;
@@ -155,13 +156,13 @@
 
 /* 午夜：调色板取自 daisyUI night，hex 由 oklch 精确换算。原值见 docs/theme-provenance.md（开发文档，不随分发）。 */
 :root[data-ttk-theme="midnight"] {
-  color-scheme: dark;
   --ttk-bg: #0c1425;
   --ttk-panel: #0a1120;
   --ttk-card: #0f172a;
   --ttk-raised: #0f172a;
   --ttk-inset: #0a1120;
   --ttk-text: #c9cbd0;
+  --ttk-muted: #7c818b;
   --ttk-accent: #3abdf7;
   --ttk-accent-contrast: #010d15;
   --ttk-success: #2fd4bf;
@@ -173,13 +174,13 @@
 
 /* 摩卡：调色板取自 daisyUI coffee，hex 由 oklch 精确换算。原值见 docs/theme-provenance.md（开发文档，不随分发）。 */
 :root[data-ttk-theme="mocha"] {
-  color-scheme: dark;
   --ttk-bg: #1e151d;
   --ttk-panel: #120a11;
   --ttk-card: #261b25;
   --ttk-raised: #261b25;
   --ttk-inset: #120a11;
   --ttk-text: #c59f61;
+  --ttk-muted: #a18153;
   --ttk-accent: #db924c;
   --ttk-accent-contrast: #110802;
   --ttk-success: #9db787;
@@ -193,13 +194,13 @@
    这是唯一一套手工调校、非 daisyUI 来源的色板（daisyUI 的亮色主题底色都是中性白，
    暖度 R-B=0，没有接近纸张感的成员）。六组对比度同样纳入 tests/theme.test.js 校验。 */
 :root[data-ttk-theme="parchment"] {
-  color-scheme: light;
   --ttk-bg: #f6f1e6;
   --ttk-panel: #efe8d9;
   --ttk-card: #fbf7ee;
   --ttk-raised: #fffaf1;
   --ttk-inset: #e8e0cf;
   --ttk-text: #2f2b23;
+  --ttk-muted: #686358;
   --ttk-accent: #8a6a1f;
   --ttk-accent-contrast: #fff8e6;
   --ttk-success: #3d7941;
@@ -209,10 +210,24 @@
   --ttk-info: #2f6b8f;
 }
 
+/* 原生控件明暗只作用于工作台文档（html[data-ttk-surface]），
+   宿主文档根节点不改写 color-scheme，避免连带改变宿主原生控件外观。 */
+html[data-ttk-surface] {
+  color-scheme: dark;
+}
+
+html[data-ttk-surface][data-ttk-theme="dawn"],
+html[data-ttk-surface][data-ttk-theme="blossom"],
+html[data-ttk-surface][data-ttk-theme="latte"],
+html[data-ttk-surface][data-ttk-theme="parchment"] {
+  color-scheme: light;
+}
+
 /* ---------- 4. 派生令牌（所有主题共用） ---------- */
 :root {
-  /* 次要文字：alpha 取 70%，使浅色主题下也能达到 AA 4.5:1（62% 时最差仅 4.0:1）。 */
-  --ttk-muted: color-mix(in srgb, var(--ttk-text) 70%, transparent);
+  /* 次要文字回退：跟随宿主时宿主正文/底色由用户主题决定，无法在插件侧保证对比度，
+     取 90% 尽量贴近正文色；7 套内置主题在上方色板中各自给固定色。 */
+  --ttk-muted: color-mix(in srgb, var(--ttk-text) 90%, transparent);
 
   --ttk-border: color-mix(in srgb, var(--ttk-text) 14%, transparent);
   --ttk-border-strong: color-mix(in srgb, var(--ttk-text) 26%, transparent);

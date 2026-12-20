@@ -38,6 +38,7 @@ export function mountToolkitSettingsPage(target, { entrySettings, themeSettings,
     let savedNotice = false;
     let saved = entrySettings.getState();
     let draftMode = saved.mode;
+    const refreshEntryState = () => { saved = entrySettings.getState(); };
 
     // 主题是立即可见且易回退的纯外观选项：选择后立即应用并保存，不进入草稿。
     let themeSaved = themeSettings.getState().theme;
@@ -64,6 +65,7 @@ export function mountToolkitSettingsPage(target, { entrySettings, themeSettings,
     const save = actionButton('保存入口设置', () => { void apply(); }, { className: 'ttk-settings-save' });
     const reset = actionButton('', () => {
         entrySettings.resetLayout();
+        refreshEntryState();
         savedNotice = false;
         notices.show('界面布局已重置，入口方式与功能设置保持不变。', 'success');
         renderNotice();
@@ -244,14 +246,24 @@ export function mountToolkitSettingsPage(target, { entrySettings, themeSettings,
             notices.show('主题切换失败：设置无法保存，已恢复原来的主题。请重试；如仍失败，请重载宿主。', 'warning');
         } finally {
             themeBusy = false;
-            if (!disposed) { renderNotice(); sync(); }
+            if (!disposed) {
+                refreshEntryState();
+                renderNotice();
+                sync();
+            }
         }
     }
 
+    const unsubscribeEntry = entrySettings.subscribe?.(() => {
+        if (disposed) return;
+        refreshEntryState();
+        sync();
+    });
     target.replaceChildren(root);
     sync();
     return () => {
         disposed = true;
+        unsubscribeEntry?.();
         notices.dispose();
         target.replaceChildren();
     };

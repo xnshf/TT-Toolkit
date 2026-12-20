@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { HOST_THEME_ID, THEME_IDS, parseShellSettings, validateTheme } from '../src/kernel/settings.js';
 import { THEMES, applyThemeDocument, themeById } from '../src/ui/theme.js';
 import { createThemeBridge } from '../src/ui/theme-bridge.js';
 import { ToolkitError } from '../src/kernel/errors.js';
 
 const tokensCss = readFileSync('src/ui/tokens.css', 'utf8');
+const styleCss = readFileSync('src/style.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
 
 afterEach(() => {
     document.documentElement.removeAttribute('data-ttk-theme');
@@ -21,6 +22,33 @@ function luminance(hex) {
 function contrast(a, b) {
     const [bright, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
     return (bright + 0.05) / (dark + 0.05);
+}
+function cssRules(css) {
+    return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match => ({
+        selectors: match[1].split(',').map(part => part.trim()).filter(Boolean),
+        body: match[2],
+    }));
+}
+function specificity(selector) {
+    const withoutWhere = selector.replace(/:where\([^()]*\)/g, ' ');
+    const ids = (withoutWhere.match(/#[a-zA-Z0-9_-]+/g) || []).length;
+    const classes = (withoutWhere.match(/\.[a-zA-Z0-9_-]+/g) || []).length
+        + (withoutWhere.match(/\[[^\]]*\]/g) || []).length
+        + (withoutWhere.match(/:(?!:)[a-zA-Z-]+/g) || []).length;
+    const elements = (withoutWhere
+        .replace(/\[[^\]]*\]/g, ' ')
+        .replace(/\.[a-zA-Z0-9_-]+/g, ' ')
+        .replace(/#[a-zA-Z0-9_-]+/g, ' ')
+        .replace(/:[a-zA-Z-]+/g, ' ')
+        .match(/\b[a-zA-Z][a-zA-Z0-9-]*\b/g) || []).length;
+    return [ids, classes, elements];
+}
+function compareSpecificity(a, b) {
+    for (let index = 0; index < 3; index++) {
+        if (a[index] !== b[index])
+            return a[index] - b[index];
+    }
+    return 0;
 }
 function paletteOf(themeId) {
     const block = new RegExp(`:root\\[data-ttk-theme="${themeId}"\\]\\s*\\{([\\s\\S]*?)\\n\\}`).exec(tokensCss);
@@ -64,6 +92,89 @@ describe('theme palette readability', () => {
             }
         }
         expect(failures).toEqual([]);
+    });
+
+    it('keeps muted secondary text at or above the AA 4.5:1 floor on every surface', () => {
+        const failures = [];
+        for (const theme of THEMES) {
+            if (theme.id === HOST_THEME_ID)
+                continue;
+            const palette = paletteOf(theme.id);
+            if (!/^#[0-9a-f]{6}$/.test(palette['--ttk-muted'] ?? '')) {
+                failures.push(`${theme.id} 缺少固定的 --ttk-muted 字面色`);
+                continue;
+            }
+            for (const surface of ['--ttk-bg', '--ttk-panel', '--ttk-card', '--ttk-inset']) {
+                const ratio = contrast(palette['--ttk-muted'], palette[surface]);
+                if (ratio < 4.5)
+                    failures.push(`${theme.id} muted/${surface}: ${ratio.toFixed(2)}:1`);
+            }
+        }
+        expect(failures).toEqual([]);
+    });
+});
+
+describe('stylesheet host isolation', () => {
+    it('keeps the eyebrow label readable instead of using accent as text', () => {
+        const rule = cssRules(styleCss).find(item => item.selectors.includes('.eyebrow'));
+        expect(rule, '缺少 .eyebrow 规则').toBeTruthy();
+        const color = /(?:^|[;\s])color\s*:\s*([^;]+)/.exec(rule.body)?.[1].trim();
+        const token = /^var\((--ttk-[a-z0-9-]+)\)$/.exec(color ?? '')?.[1];
+        expect(token, `.eyebrow 必须使用不透明的语义文字令牌，实际：${color}`).toBeTruthy();
+        const failures = [];
+        for (const theme of THEMES) {
+            if (theme.id === HOST_THEME_ID)
+                continue;
+            const palette = paletteOf(theme.id);
+            if (!(token in palette)) {
+                failures.push(`${theme.id} ${token} 无字面色值，无法校验对比度`);
+                continue;
+            }
+            for (const surface of ['--ttk-bg', '--ttk-panel']) {
+                const ratio = contrast(palette[token], palette[surface]);
+                if (ratio < 4.5)
+                    failures.push(`${theme.id} .eyebrow ${token}/${surface}: ${ratio.toFixed(2)}:1`);
+            }
+        }
+        expect(failures).toEqual([]);
+    });
+
+    it('keeps generic button typography below component font-size rules', () => {
+        const rules = cssRules(styleCss);
+        const genericButton = /^(?::where\(html\[data-ttk-surface\]\)|html\[data-ttk-surface\])\s+button$/;
+        const genericRules = rules.filter(rule => rule.selectors.some(selector => genericButton.test(selector))
+            && /(?:^|[;\s])font(?:-size)?\s*:/.test(rule.body));
+        expect(genericRules.length).toBeGreaterThan(0);
+        const overrides = [];
+        for (const selector of ['.workbench-titlebar button', '.workbench-resize-handle']) {
+            for (const rule of genericRules) {
+                for (const genericSelector of rule.selectors.filter(item => genericButton.test(item))) {
+                    if (compareSpecificity(specificity(genericSelector), specificity(selector)) >= 0)
+                        overrides.push(`${genericSelector} 盖过 ${selector}`);
+                }
+            }
+            const declaresIconSize = rules.some(rule => rule.selectors.includes(selector)
+                && /(?:^|[;\s])font-size\s*:\s*20px/.test(rule.body));
+            expect(declaresIconSize, `${selector} 应声明 20px 图标字号`).toBe(true);
+        }
+        expect(overrides).toEqual([]);
+    });
+
+    it('keeps color-scheme declarations scoped to the workbench surface', () => {
+        const cssFiles = readdirSync('src', { recursive: true }).filter(path => String(path).endsWith('.css'));
+        const violations = [];
+        for (const file of cssFiles) {
+            const css = readFileSync(`src/${file}`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+            for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+                const [, selector, body] = match;
+                if (!/(?:^|[;\s])color-scheme\s*:/.test(body))
+                    continue;
+                const selectors = selector.split(',').map(part => part.trim());
+                if (selectors.some(part => !part.startsWith('html[data-ttk-surface]')))
+                    violations.push(`${file}: ${selector.trim()}`);
+            }
+        }
+        expect(violations).toEqual([]);
     });
 });
 
