@@ -647,3 +647,114 @@ describe('shell setting and navigation failures', () => {
         }
     });
 });
+
+describe('shell settings persistence ordering', () => {
+    it('coalesces same-turn saves into one write with both changes', async () => {
+        await start();
+        host.globalSet.mockClear();
+        const theme = shell.setTheme('slate');
+        shell.cycleSize();
+        await theme;
+        await vi.waitFor(() => expect(saved.workspace.mobile.mode).toBe('floating'));
+        expect(saved.theme).toBe('slate');
+        expect(host.globalSet).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps one delayed write in flight and merges queued route and layout changes', async () => {
+        const doc = await start([{
+            id: 'chat-cleaner', label: '聊天清洗', description: 'clean', icon: 'x', order: 10,
+            category: { id: 'chat-data', label: '聊天数据', order: 10 },
+            mount: target => {
+                const page = target.ownerDocument.createElement('div');
+                page.dataset.test = 'chat-cleaner';
+                target.replaceChildren(page);
+            },
+        }]);
+        const pending = [];
+        let active = 0;
+        let maxActive = 0;
+        host.globalSet.mockImplementation((_key, value) => {
+            active += 1;
+            maxActive = Math.max(maxActive, active);
+            return new Promise((resolve, reject) => pending.push({
+                value: structuredClone(value),
+                resolve: () => { saved = structuredClone(value); active -= 1; resolve(); },
+                reject: error => { active -= 1; reject(error); },
+            }));
+        });
+
+        doc.querySelector('[data-category-id="chat-data"]').click();
+        await vi.waitFor(() => expect(pending).toHaveLength(1));
+        expect(pending[0].value.lastRoute).toBe('chat-cleaner');
+
+        button(doc, '切换为悬浮窗口').click();
+        // 在途写入尚未结束时，排队的新修改不得并发启动第二次写入。
+        expect(pending).toHaveLength(1);
+        expect(active).toBe(1);
+
+        pending[0].resolve();
+        await vi.waitFor(() => expect(pending).toHaveLength(2));
+        expect(maxActive).toBe(1);
+        expect(pending[1].value.lastRoute).toBe('chat-cleaner');
+        expect(pending[1].value.workspace.mobile.mode).toBe('floating');
+        pending[1].resolve();
+        await vi.waitFor(() => expect(saved.workspace.mobile.mode).toBe('floating'));
+        expect(saved.lastRoute).toBe('chat-cleaner');
+        expect(maxActive).toBe(1);
+    });
+
+    it('reports one failed shared write through every waiter and recovers on retry', async () => {
+        const doc = await start();
+        host.globalSet.mockClear();
+        host.globalSet.mockRejectedValueOnce(new Error('private storage detail'));
+        const theme = shell.setTheme('slate');
+        shell.cycleSize();
+        await expect(theme).rejects.toMatchObject({ code: 'THEME_SETTINGS_SAVE_FAILED' });
+        await vi.waitFor(() => expect(log.warn).toHaveBeenCalledWith('layout.save_failed', { data: expect.objectContaining({
+            reasonCode: 'LAYOUT_SETTINGS_SAVE_FAILED', result: 'layout_applied_not_saved',
+        }) }));
+        expect(log.warn).toHaveBeenCalledWith('theme.save_failed', { data: expect.objectContaining({
+            reasonCode: 'THEME_SETTINGS_SAVE_FAILED', result: 'previous_theme_restored',
+        }) });
+        expect(JSON.stringify(log.warn.mock.calls)).not.toContain('private storage detail');
+        expect(host.globalSet).toHaveBeenCalledTimes(1);
+        expect(saved.theme).toBe('host');
+        expect(saved.workspace.mobile.mode).toBe('fullscreen');
+        const status = doc.querySelector('[role="status"]');
+        await vi.waitFor(() => expect(status.hidden).toBe(false));
+        expect(status.textContent).toContain('重启后可能恢复旧布局');
+
+        button(doc, '重试保存布局').click();
+        await vi.waitFor(() => expect(saved.workspace.mobile.mode).toBe('floating'));
+        await vi.waitFor(() => expect(status.hidden).toBe(true));
+        expect(saved.theme).toBe('host');
+    });
+
+    it('keeps an applied feature toggle, warns and offers retry when its preference save fails', async () => {
+        const feature = {
+            id: 'world-info-ai', label: '决策激活', description: 'ai', icon: '○', order: 10,
+            category: { id: 'world-info', label: '世界书', order: 30 },
+            defaultEnabled: false,
+            activate: vi.fn(async () => undefined),
+            deactivate: vi.fn(async () => undefined),
+        };
+        saved.enabledFeatures['world-info-ai'] = false;
+        const doc = await start([feature]);
+        host.globalSet.mockRejectedValueOnce(new Error('private storage detail'));
+        await shell.setFeatureEnabled('world-info-ai', true);
+        expect(feature.activate).toHaveBeenCalledOnce();
+        expect(log.warn).toHaveBeenCalledWith('feature.save_failed', { data: expect.objectContaining({
+            featureId: 'world-info-ai', reasonCode: 'FEATURE_SETTINGS_SAVE_FAILED',
+            result: 'feature_applied_not_saved', recoveryAction: 'retry_layout_save',
+        }) });
+        expect(JSON.stringify(log.warn.mock.calls)).not.toContain('private storage detail');
+        expect(saved.enabledFeatures['world-info-ai']).toBe(false);
+        const status = doc.querySelector('[role="status"]');
+        await vi.waitFor(() => expect(status.hidden).toBe(false));
+        expect(status.textContent).toContain('功能启用设置保存失败');
+
+        button(doc, '重试保存布局').click();
+        await vi.waitFor(() => expect(saved.enabledFeatures['world-info-ai']).toBe(true));
+        await vi.waitFor(() => expect(status.hidden).toBe(true));
+    });
+});

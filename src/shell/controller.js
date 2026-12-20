@@ -4,9 +4,9 @@ import { installKeyboardInset } from '../ui/keyboard.js';
 import { applyThemeDocument } from '../ui/theme.js';
 import { mountLauncher, mountWorkbench } from './mount.js';
 import { clampPoint } from './pointer.js';
-import { insetBounds, setStyleIfChanged, workspacePlacement } from './layout.js';
+import { insetBounds, createSerialWriter, setStyleIfChanged, workspacePlacement } from './layout.js';
 import { applyEntryMode, hasSettingsNoticeField, markEntryWarning, notifySettingsNotices, setEntryMode, settingsNoticeMessage } from './entry.js';
-import { recordActivationFailure } from './availability.js';
+import { recordActivationFailure, recordFeatureSaveFailure } from './availability.js';
 import { measureSafeArea, mobile } from './viewport.js';
 
 const SETTINGS_KEY = 'shell-settings-v1';
@@ -17,6 +17,7 @@ export class ShellController {
   features;
   version;
   settings;
+  persistWriter = null;
   enabled = {};
   // 用户偏好（enabled）之外的本次运行状态：启动/切换激活失败只标记这里，不回写偏好。
   runtimeUnavailable = {};
@@ -160,12 +161,13 @@ export class ShellController {
     }
   }
 
-  async persist() {
-    this.settings.enabledFeatures = { ...this.enabled };
-    await this.host.globalSet(SETTINGS_KEY, this.settings);
-    this.log.debug('settings.saved', {
-      data: { enabledFeatureCount: Object.values(this.enabled).filter(Boolean).length },
+  persist() {
+    this.persistWriter ??= createSerialWriter(async () => {
+      this.settings.enabledFeatures = { ...this.enabled };
+      await this.host.globalSet(SETTINGS_KEY, structuredClone(this.settings));
+      this.log.debug('settings.saved', { data: { enabledFeatureCount: Object.values(this.enabled).filter(Boolean).length } });
     });
+    return this.persistWriter();
   }
 
   // 持久化设置里的枚举取值异常只影响外观，已由 kernel 回退到安全默认。
@@ -325,7 +327,12 @@ export class ShellController {
     }
     this.enabled[id] = value;
     delete this.runtimeUnavailable[id];
-    await this.persist();
+    try {
+      await this.persist();
+    } catch (error) {
+      recordFeatureSaveFailure(this, id, value, error);
+      return;
+    }
     this.log.info('feature.toggled', { data: { featureId: id, enabled: value } });
   }
 

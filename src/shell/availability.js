@@ -35,3 +35,14 @@ export function recordActivationFailure(shell, featureId, phase, error) {
     else
         markRuntimeUnavailable(shell, featureId, phase, error);
 }
+
+export function recordFeatureSaveFailure(shell, featureId, enabled, error) {
+    shell.log.warn('feature.save_failed', { data: {
+        featureId, enabled, operation: 'shell.setFeatureEnabled', phase: 'persist',
+        sourceLocation: 'src/shell/controller.js', reasonCode: 'FEATURE_SETTINGS_SAVE_FAILED',
+        field: `features.${featureId}`, expected: 'successful-json-write',
+        actualType: error instanceof Error ? 'Error' : typeof error,
+        result: 'feature_applied_not_saved', recoveryAction: 'retry_layout_save',
+    } });
+    shell.app?.setLayoutWarning('功能启用设置保存失败，本次修改在重启后可能丢失。请点击“重试保存布局”。');
+}
