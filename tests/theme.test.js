@@ -6,7 +6,17 @@ import { createThemeBridge } from '../src/ui/theme-bridge.js';
 import { ToolkitError } from '../src/kernel/errors.js';
 
 const tokensCss = readFileSync('src/ui/tokens.css', 'utf8');
-const styleCss = readFileSync('src/style.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const stripComments = css => css.replace(/\/\*[\s\S]*?\*\//g, '');
+const styleCss = stripComments(readFileSync('src/style.css', 'utf8'));
+const cssFileSources = readdirSync('src', { recursive: true })
+    .map(path => String(path).replaceAll('\\', '/'))
+    .filter(path => path.endsWith('.css'))
+    .sort()
+    .map(path => ({ path, css: stripComments(readFileSync(`src/${path}`, 'utf8')) }));
+const jsFileSources = readdirSync('src', { recursive: true })
+    .map(path => String(path).replaceAll('\\', '/'))
+    .filter(path => path.endsWith('.js'))
+    .map(path => readFileSync(`src/${path}`, 'utf8'));
 
 afterEach(() => {
     document.documentElement.removeAttribute('data-ttk-theme');
@@ -23,12 +33,48 @@ function contrast(a, b) {
     const [bright, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
     return (bright + 0.05) / (dark + 0.05);
 }
+function splitTopLevel(value) {
+    const parts = [];
+    let depth = 0;
+    let current = '';
+    for (const char of value) {
+        if (char === '(' || char === '[')
+            depth += 1;
+        else if (char === ')' || char === ']')
+            depth = Math.max(0, depth - 1);
+        if (char === ',' && depth === 0) {
+            parts.push(current.trim());
+            current = '';
+        }
+        else {
+            current += char;
+        }
+    }
+    if (current.trim())
+        parts.push(current.trim());
+    return parts;
+}
 function cssRules(css) {
     return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match => ({
-        selectors: match[1].split(',').map(part => part.trim()).filter(Boolean),
+        selectors: splitTopLevel(match[1]),
         body: match[2],
     }));
 }
+function declarationsOf(body) {
+    return body.split(';').map(part => {
+        const colon = part.indexOf(':');
+        if (colon === -1)
+            return null;
+        return {
+            property: part.slice(0, colon).trim().toLowerCase(),
+            value: part.slice(colon + 1).trim(),
+        };
+    }).filter(Boolean);
+}
+// 非颜色属性中的 #/字面色值只是遮罩 alpha 或资源文本，不作为配色检查对象。
+const NON_COLOR_PROPERTIES = new Set(['mask-image', '-webkit-mask-image']);
+const LITERAL_COLOR = /(#[0-9a-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla|hwb|oklch|oklab|lch|lab|color)\(|\b(?:white|black|red|green|blue|gray|grey|silver|maroon|olive|lime|aqua|teal|navy|fuchsia|purple|yellow|orange)\b)/i;
+const STATUS_TEXT_COLOR = /^var\(\s*--ttk-(?:accent|success|warning|info|danger)\s*(?:,[^)]*)?\)$/;
 function specificity(selector) {
     const withoutWhere = selector.replace(/:where\([^()]*\)/g, ' ');
     const ids = (withoutWhere.match(/#[a-zA-Z0-9_-]+/g) || []).length;
@@ -161,24 +207,74 @@ describe('stylesheet host isolation', () => {
     });
 
     it('keeps color-scheme declarations scoped to the workbench surface', () => {
-        const cssFiles = readdirSync('src', { recursive: true }).filter(path => String(path).endsWith('.css'));
         const violations = [];
-        for (const file of cssFiles) {
-            const css = readFileSync(`src/${file}`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-            for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-                const [, selector, body] = match;
-                if (!/(?:^|[;\s])color-scheme\s*:/.test(body))
+        for (const { path, css } of cssFileSources) {
+            for (const rule of cssRules(css)) {
+                if (!/(?:^|[;\s])color-scheme\s*:/.test(rule.body))
                     continue;
-                const selectors = selector.split(',').map(part => part.trim());
-                if (selectors.some(part => !part.startsWith('html[data-ttk-surface]')))
-                    violations.push(`${file}: ${selector.trim()}`);
+                if (rule.selectors.some(selector => !selector.startsWith('html[data-ttk-surface]')))
+                    violations.push(`${path}: ${rule.selectors.join(', ')}`);
             }
         }
         expect(violations).toEqual([]);
     });
+
+    it('forbids literal colors outside the token layer', () => {
+        const violations = [];
+        for (const { path, css } of cssFileSources) {
+            if (path === 'ui/tokens.css')
+                continue;
+            for (const rule of cssRules(css)) {
+                for (const { property, value } of declarationsOf(rule.body)) {
+                    if (NON_COLOR_PROPERTIES.has(property))
+                        continue;
+                    const inspected = value.replace(/url\([^)]*\)/g, '');
+                    if (LITERAL_COLOR.test(inspected))
+                        violations.push(`${path}: ${rule.selectors.join(', ')} -> ${property}: ${value}`);
+                }
+            }
+        }
+        expect(violations).toEqual([]);
+    });
+
+    it('forbids accent and status tokens as text color', () => {
+        const violations = [];
+        for (const { path, css } of cssFileSources) {
+            for (const rule of cssRules(css)) {
+                for (const { property, value } of declarationsOf(rule.body)) {
+                    if (property !== 'color' && property !== '-webkit-text-fill-color')
+                        continue;
+                    const trimmed = value.replace(/\s*!important\s*$/i, '').trim();
+                    if (STATUS_TEXT_COLOR.test(trimmed))
+                        violations.push(`${path}: ${rule.selectors.join(', ')} -> ${property}: ${value}`);
+                }
+            }
+        }
+        expect(violations).toEqual([]);
+    });
+
+    it('declares no unused design tokens', () => {
+        const declared = [...new Set([...tokensCss.matchAll(/(--ttk-[a-z0-9-]+)\s*:/g)].map(match => match[1]))].sort();
+        const referenced = new Set();
+        for (const { css } of cssFileSources)
+            for (const match of css.matchAll(/var\(\s*(--ttk-[a-z0-9-]+)/g))
+                referenced.add(match[1]);
+        // 宿主通道与动态变量由 JS 以字符串名称读写，也要计入引用。
+        for (const js of jsFileSources)
+            for (const match of js.matchAll(/--ttk-[a-z0-9-]+(?![a-z0-9-])/g))
+                referenced.add(match[0]);
+        expect(declared.filter(token => !referenced.has(token))).toEqual([]);
+    });
 });
 
 describe('theme registry contract', () => {
+    it('keeps the display registry aligned with the kernel id order and dark-before-light grouping', () => {
+        expect(THEMES.map(theme => theme.id)).toEqual([...THEME_IDS]);
+        const grouped = THEMES.filter(theme => theme.scheme === 'dark' || theme.scheme === 'light')
+            .map(theme => theme.scheme);
+        expect(grouped).toEqual([...grouped].sort((left, right) => (left === 'dark' ? 0 : 1) - (right === 'dark' ? 0 : 1)));
+    });
+
     it('rejects unknown theme ids instead of silently guessing', () => {
         expect(() => validateTheme('neon')).toThrow(ToolkitError);
         expect(validateTheme('midnight')).toBe('midnight');

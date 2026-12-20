@@ -296,11 +296,11 @@
 /* 结构异常的条目：可浏览、可删除，但不进入编辑器 */
 .wie-card-broken {
   border-style: dashed;
-  border-color: color-mix(in srgb, var(--ttk-danger, #ef4444) 55%, var(--ttk-border));
+  border-color: color-mix(in srgb, var(--ttk-danger) 55%, var(--ttk-border));
   cursor: default;
 }
 .wie-card-broken .wie-card-title {
-  color: var(--ttk-danger, #ef4444);
+  color: var(--ttk-text);
 }
 
 .wie-card-head {

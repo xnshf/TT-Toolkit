@@ -108,7 +108,8 @@
 .wii-dropzone-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 116px; padding: 10px 8px; text-align: center; cursor: pointer; }
 .wii-dropzone-icon { font-size: 24px; line-height: 1; }
 .wii-page .wie-image-empty { font-size: 13px; font-weight: 550; color: var(--ttk-text); overflow-wrap: anywhere; }
-.wii-dropzone-empty.is-error .wie-image-empty { color: var(--ttk-danger); }
+.wii-dropzone-empty.is-error { border-color: var(--ttk-danger); background: var(--ttk-danger-soft); }
+.wii-dropzone-empty.is-error .wie-image-empty { color: var(--ttk-text); }
 .wii-dropzone-sub { font-size: 11.5px; color: var(--ttk-muted); line-height: 1.45; }
 .wii-empty-actions { justify-content: center; }
 .wii-page .wie-image-actions { display: flex; flex-wrap: wrap; gap: 6px; }

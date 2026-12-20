@@ -10,7 +10,7 @@
 .key-control { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 6px; }
 .model-control { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 6px; }
 .model-preset-issues, .model-preset-status, .model-probe-row { grid-column: 1/-1; }
-.model-field-error { color: var(--ttk-danger); font-size: 12px; line-height: 1.45; }
+.model-field-error { color: var(--ttk-text); font-size: 12px; line-height: 1.45; }
 .model-preset-issues { display: grid; gap: 4px; }
 .model-field-error { margin: 0; }
 .model-preset-card input[aria-invalid="true"], .model-preset-card select[aria-invalid="true"] { border-color: var(--ttk-danger); }
