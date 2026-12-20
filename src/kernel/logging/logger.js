@@ -15,11 +15,10 @@ import {
     FLUSH_BYTES,
     INDEX_KEY,
     LOG_TABLE,
-    bytes,
+    appendMemoryEvent,
     clearFlushTimer,
     deleteSessionBlobs,
     enforceRetention,
-    eventLine,
     exportEntries,
     flush,
     loadSession,
@@ -56,7 +55,15 @@ export class ToolkitLogger {
         settings: createDefaultLogSettings(),
         sessions: [],
         currentSessionId: null,
-        currentEntries: [],
+        entryBuffer: [],
+        entryHead: 0,
+        get currentEntries() {
+            return this.entryHead > 0 ? this.entryBuffer.slice(this.entryHead) : this.entryBuffer;
+        },
+        set currentEntries(entries) {
+            this.entryBuffer = entries;
+            this.entryHead = 0;
+        },
         currentTrimmedEvents: 0,
         currentTrimmedBytes: 0,
         stoppedMemorySession: null,
@@ -430,14 +437,12 @@ export class ToolkitLogger {
             ...payload,
             privacyMode: this.mutable.settings.privacyMode,
         });
-        const lineBytes = bytes(eventLine(bounded));
+        const lineBytes = appendMemoryEvent(this, bounded);
         if (this.persistenceAvailable) {
             this.pending.push(bounded);
             this.pendingBytes += lineBytes;
         }
         this.current.eventCount += 1;
-        this.mutable.currentEntries.push(bounded);
-        this.memoryBytes += lineBytes;
         this.trimMemory();
         this.syncSessions();
         if (forwardConsole)

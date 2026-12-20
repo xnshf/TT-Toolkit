@@ -19,6 +19,7 @@ export function exportFilename(extension) {
 }
 
 export async function copyText(target, text) {
+    const ownerDocument = target.ownerDocument;
     const context = documentContext(target);
     let clipboardError = null;
     try {
@@ -30,15 +31,34 @@ export async function copyText(target, text) {
     catch (error) {
         clipboardError = error;
     }
-    const textarea = context.document.createElement('textarea');
+    const previousFocus = ownerDocument.activeElement;
+    const selection = previousFocus && typeof previousFocus.selectionStart === 'number'
+        ? [previousFocus.selectionStart, previousFocus.selectionEnd, previousFocus.selectionDirection] : null;
+    const textarea = ownerDocument.createElement('textarea');
     textarea.value = text;
     textarea.readOnly = true;
     textarea.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
-    context.document.body.append(textarea);
-    textarea.focus();
-    textarea.select();
-    const copied = context.document.execCommand?.('copy') === true;
-    textarea.remove();
+    (ownerDocument.body ?? ownerDocument.documentElement).append(textarea);
+    let copied = false;
+    try {
+        textarea.focus();
+        textarea.select();
+        copied = ownerDocument.execCommand?.('copy') === true;
+    }
+    finally {
+        // 回退文本框留在工作台文档内，并在结束后把焦点与选区还给原控件。
+        textarea.remove();
+        if (previousFocus && previousFocus !== ownerDocument.body && typeof previousFocus.focus === 'function') {
+            try {
+                previousFocus.focus();
+                if (selection)
+                    previousFocus.setSelectionRange(selection[0], selection[1], selection[2]);
+            }
+            catch {
+                // Focus restoration is best-effort in embedded WebViews.
+            }
+        }
+    }
     if (!copied)
         throw clipboardError ?? new Error('当前 WebView 不允许访问剪贴板');
 }

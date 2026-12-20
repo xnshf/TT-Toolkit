@@ -145,6 +145,8 @@ describe('ToolkitLogger', () => {
             code: 'MESSAGE_BODY_NOT_STRING', field: 'mes', expected: 'string', actualType: 'object', absoluteIndex: 1, conversationIndex: 2,
             outcome: 'unreadable-placeholder', nextAction: 'inspect-message-or-confirm-export-skip', sourceLocation: 'kernel/chat-projection.js:projectConversationSnapshot',
         } });
+        expect(issue.data).not.toHaveProperty('messageIndex');
+        expect(issue.data).not.toHaveProperty('reason');
         const entries = events.map(event => ({ sessionId, event }));
         for (const format of ['json', 'log']) {
             const exported = logger.exportEntries(entries, format);
@@ -494,6 +496,71 @@ describe('ToolkitLogger', () => {
         await logger.initialize();
         expect(JSON.parse(logger.exportEntries([], 'json')).sessions).toEqual([]);
         expect(logger.exportEntries([], 'log')).toBe('');
+    });
+    it('reuses cached event serialization on flush and trims memory without array shifts', async () => {
+        const settings = { ...createDefaultLogSettings(), maxBytes: MIB, consoleLevel: 'off' };
+        const { host } = createHost(settings);
+        const logger = new ToolkitLogger(host);
+        await logger.initialize();
+        await logger.start();
+        try {
+            logger.scoped(context()).info('cached');
+            const recorded = logger.state.currentEntries.at(-1);
+            const stringify = vi.spyOn(JSON, 'stringify');
+            await logger.flush();
+            expect(stringify.mock.calls.filter(([value]) => value === recorded)).toHaveLength(0);
+            stringify.mockRestore();
+            for (let index = 0; index < 12; index += 1)
+                logger.scoped(context()).info('trim', { data: { index, text: 'x'.repeat(120_000) } });
+            expect(logger.state.currentTrimmedEvents).toBeGreaterThan(0);
+            expect(logger.state.currentTrimmedBytes).toBeGreaterThan(0);
+            expect(logger.mutable.entryHead).toBeGreaterThan(0);
+            expect(logger.state.currentEntries.length).toBeGreaterThan(0);
+            expect(logger.memoryBytes).toBeLessThanOrEqual(MIB);
+            expect(logger.state.currentEntries[0].sequence).toBeGreaterThan(1);
+        }
+        finally {
+            await logger.stop();
+        }
+    });
+    it('keeps index save failures on the whitelist console warn channel without appending log events', async () => {
+        const { host } = createHost({ ...createDefaultLogSettings(), consoleLevel: 'off' });
+        const logger = new ToolkitLogger(host);
+        await logger.initialize();
+        await logger.start();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            host.storeSetJson.mockRejectedValueOnce(new Error('private-storage-detail'));
+            await logger.persistIndexSafely();
+            expect(logger.state.persistenceError).toContain('日志索引保存失败');
+            expect(warn).toHaveBeenCalledWith('[TT-Toolkit][system][logger][index.failed]', expect.objectContaining({
+                operation: 'logs.index.save', phase: 'index-write', code: 'LOG_INDEX_WRITE_FAILED',
+                sourceLocation: 'kernel/logging/session-store.js:persistIndexSafely',
+                outcome: 'index-not-saved', nextAction: 'inspect-storage-and-retry',
+            }));
+            expect(JSON.stringify(warn.mock.calls)).not.toContain('private-storage-detail');
+            expect(logger.state.currentEntries.some(event => event.event === 'index.failed')).toBe(false);
+        }
+        finally {
+            warn.mockRestore();
+            await logger.stop();
+        }
+    });
+    it('accepts empty LOG export content while rejecting non-string export inputs', async () => {
+        const host = new TauriTavernHost();
+        host.fileExportModule = { download: vi.fn(async () => ({ delivered: true })) };
+        await expect(host.exportFile('', 'empty.log', 'text/plain;charset=utf-8')).resolves.toMatchObject({
+            status: 'saved', mode: 'host-download',
+        });
+        expect(host.fileExportModule.download).toHaveBeenCalledWith('', 'empty.log', 'text/plain;charset=utf-8', { throwOnFailure: true });
+        host.fileExportModule.download.mockClear();
+        await expect(host.exportFile(42, 'x.log', 'text/plain')).rejects.toMatchObject({
+            code: 'FILE_EXPORT_INPUT_INVALID', context: { field: 'content', expected: 'string', actualType: 'number' },
+        });
+        await expect(host.exportFile('body', '   ', 'text/plain')).rejects.toMatchObject({
+            code: 'FILE_EXPORT_INPUT_INVALID', context: { field: 'filename', expected: 'nonempty-string', actualType: 'string' },
+        });
+        expect(host.fileExportModule.download).not.toHaveBeenCalled();
     });
     it('tracks memory-trimmed events and reads selected persisted chunks without writes', async () => {
         const settings = { ...createDefaultLogSettings(), privacyMode: 'full', consoleLevel: 'off' };

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountDeveloperLogsPage } from '../src/features/developer-logs/DeveloperLogsPage.js';
+import { copyText } from '../src/features/developer-logs/log-export.js';
 
 function button(target, text) {
     return [...target.querySelectorAll('button')].find(item => item.textContent === text);
@@ -122,6 +123,36 @@ describe('live developer logs', () => {
             expect(target.querySelector('.log-list').textContent).toContain('second-session-event');
             expect(target.querySelector('.log-list').textContent).not.toContain('sample');
             expect(target.textContent).toContain('记录中');
+        }
+        finally { dispose(); }
+    });
+
+    it('keeps a manually selected history session when privacy rotation starts a new session', async () => {
+        const logger = runtime();
+        const [live] = logger.state.sessions;
+        const closed = { ...live, id: 'session-0', startedAt: '2026-08-13T00:00:00.000Z', endedAt: '2026-08-13T00:00:02.000Z', eventCount: 1 };
+        logger.state.sessions = [closed, live];
+        logger.loadSession.mockImplementation(async id => id === 'session-0'
+            ? { events: [{ ...logger.state.currentEntries[0], sequence: 1, event: 'history-event' }], unreadableChunks: [] }
+            : { events: [], unreadableChunks: [] });
+        const { target, dispose } = mount(logger);
+        try {
+            const select = target.querySelector('[data-control="session-filter"]');
+            select.value = 'session-0';
+            select.dispatchEvent(new Event('change'));
+            await vi.waitFor(() => expect(target.querySelector('.log-list').textContent).toContain('history-event'));
+            const second = { ...live, id: 'session-2', startedAt: '2026-08-14T00:01:00.000Z', eventCount: 1 };
+            logger.state.sessions = [closed, { ...live, endedAt: '2026-08-14T00:00:59.000Z' }, second];
+            logger.state.currentSessionId = second.id;
+            logger.state.currentEntries = [{ ...logger.state.currentEntries[0], event: 'second-session-event' }];
+            logger.notify();
+            expect(select.value).toBe('session-0');
+            expect(target.querySelector('.log-list').textContent).toContain('history-event');
+            expect(target.querySelector('.log-list').textContent).not.toContain('second-session-event');
+            expect([...select.options].map(option => option.value)).toContain('session-2');
+            select.value = 'session-2';
+            select.dispatchEvent(new Event('change'));
+            await vi.waitFor(() => expect(target.querySelector('.log-list').textContent).toContain('second-session-event'));
         }
         finally { dispose(); }
     });
@@ -361,6 +392,89 @@ describe('developer log sections', () => {
 });
 
 describe('developer log actions', () => {
+    it('clears logs after confirmation and loads the replacement session', async () => {
+        const logger = runtime();
+        logger.clearLogs.mockImplementation(async () => {
+            const replacement = { ...logger.state.sessions[0], id: 'session-2', startedAt: '2026-08-14T00:01:00.000Z', eventCount: 1 };
+            logger.state.sessions = [replacement];
+            logger.state.currentSessionId = replacement.id;
+            logger.state.currentEntries = [{ ...logger.state.currentEntries[0], event: 'replacement-event' }];
+        });
+        const { target, dispose } = mount(logger);
+        try {
+            button(target, '会话与设置').click();
+            button(target, '清空日志').click();
+            button(document.querySelector('dialog[open]'), '确认清空').click();
+            await vi.waitFor(() => expect(target.querySelector('.log-list').textContent).toContain('replacement-event'));
+            expect(logger.clearLogs).toHaveBeenCalledOnce();
+            expect(target.querySelector('[data-control="session-filter"]').value).toBe('session-2');
+            expect(target.querySelector('.log-list').textContent).not.toContain('sample');
+        }
+        finally { dispose(); }
+    });
+
+    it('saves edited log settings and applies the saved draft', async () => {
+        const logger = runtime();
+        logger.saveSettings.mockImplementation(async settings => { logger.state.settings = { ...settings }; });
+        const { target, dispose } = mount(logger);
+        try {
+            button(target, '会话与设置').click();
+            const privacy = target.querySelector('[data-control="privacy"]');
+            privacy.value = 'full';
+            privacy.dispatchEvent(new Event('change'));
+            const max = target.querySelector('input[type="number"]');
+            max.value = '42';
+            max.dispatchEvent(new Event('input'));
+            button(target, '保存设置').click();
+            await vi.waitFor(() => expect(logger.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+                privacyMode: 'full', minimumLevel: 'debug', consoleLevel: 'off', maxBytes: 42 * 1024 * 1024,
+            })));
+            await vi.waitFor(() => expect(target.textContent).toContain('日志设置已保存'));
+            expect(privacy.value).toBe('full');
+            expect(max.value).toBe('42');
+        }
+        finally { dispose(); }
+    });
+
+    it('keeps the edited draft when saving log settings fails', async () => {
+        const logger = runtime();
+        logger.saveSettings.mockRejectedValueOnce(new Error('settings write failed'));
+        const { target, dispose } = mount(logger);
+        try {
+            button(target, '会话与设置').click();
+            const privacy = target.querySelector('[data-control="privacy"]');
+            privacy.value = 'full';
+            privacy.dispatchEvent(new Event('change'));
+            const max = target.querySelector('input[type="number"]');
+            max.value = '42';
+            max.dispatchEvent(new Event('input'));
+            button(target, '保存设置').click();
+            await vi.waitFor(() => expect(target.textContent).toContain('settings write failed'));
+            expect(privacy.value).toBe('full');
+            expect(max.value).toBe('42');
+            expect(logger.state.settings.maxBytes).toBe(20 * 1024 * 1024);
+        }
+        finally { dispose(); }
+    });
+
+    it('resets log settings and reapplies defaults', async () => {
+        const logger = runtime();
+        logger.state.settings = { privacyMode: 'full', minimumLevel: 'warn', consoleLevel: 'error', maxBytes: 42 * 1024 * 1024 };
+        logger.resetSettings.mockImplementation(async () => {
+            logger.state.settings = { privacyMode: 'redacted', minimumLevel: 'debug', consoleLevel: 'off', maxBytes: 20 * 1024 * 1024 };
+        });
+        const { target, dispose } = mount(logger);
+        try {
+            button(target, '会话与设置').click();
+            button(target, '重置设置').click();
+            await vi.waitFor(() => expect(logger.resetSettings).toHaveBeenCalledOnce());
+            await vi.waitFor(() => expect(target.textContent).toContain('日志设置已重置'));
+            expect(target.querySelector('[data-control="privacy"]').value).toBe('redacted');
+            expect(target.querySelector('input[type="number"]').value).toBe('20');
+        }
+        finally { dispose(); }
+    });
+
     it('requires confirmation to clear logs and keeps an actionable error free of raw host details', async () => {
         const logger = runtime();
         logger.clearLogs.mockRejectedValueOnce(new Error('private-storage-detail'));
@@ -517,6 +631,49 @@ describe('developer log actions', () => {
         expect(log.info).toHaveBeenCalledWith('export.file_completed', { data: expect.objectContaining({ outcome: 'cancelled' }) });
         expect(log.warn).not.toHaveBeenCalled();
         dispose();
+    });
+
+    it('keeps the clipboard fallback inside the workbench document and restores focus', async () => {
+        const frame = document.createElement('iframe');
+        document.body.append(frame);
+        const frameDocument = frame.contentDocument;
+        const frameWindow = frame.contentWindow;
+        const target = frameDocument.createElement('div');
+        frameDocument.body.append(target);
+        const focused = frameDocument.createElement('button');
+        focused.textContent = '焦点目标';
+        target.append(focused);
+        focused.focus();
+        const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        const frameClipboardDescriptor = Object.getOwnPropertyDescriptor(frameWindow.navigator, 'clipboard');
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async () => { throw new Error('clipboard denied'); }) } });
+        Object.defineProperty(frameWindow.navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async () => { throw new Error('clipboard denied'); }) } });
+        let activeDuringCopy = null;
+        const execCommand = vi.fn(() => {
+            activeDuringCopy = frameDocument.activeElement;
+            return activeDuringCopy?.tagName === 'TEXTAREA';
+        });
+        Object.defineProperty(frameDocument, 'execCommand', { configurable: true, value: execCommand });
+        try {
+            await copyText(target, 'payload-text');
+            expect(execCommand).toHaveBeenCalledWith('copy');
+            expect(activeDuringCopy).not.toBeNull();
+            expect(activeDuringCopy.tagName).toBe('TEXTAREA');
+            expect(activeDuringCopy.ownerDocument).toBe(frameDocument);
+            expect(frameDocument.querySelector('textarea')).toBeNull();
+            expect(document.querySelector('textarea')).toBeNull();
+            expect(frameDocument.activeElement).toBe(focused);
+        }
+        finally {
+            if (clipboardDescriptor)
+                Object.defineProperty(navigator, 'clipboard', clipboardDescriptor);
+            else
+                delete navigator.clipboard;
+            if (frameClipboardDescriptor)
+                Object.defineProperty(frameWindow.navigator, 'clipboard', frameClipboardDescriptor);
+            else
+                delete frameWindow.navigator.clipboard;
+        }
     });
 
     it('copies the selected session through the top-level clipboard', async () => {

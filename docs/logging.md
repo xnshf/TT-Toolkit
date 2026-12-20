@@ -35,7 +35,7 @@ TT-Toolkit 日志是默认关闭的开发能力。启用后创建全局日志会
 
 | 事件 | 默认级别 | 诊断内容与结果 |
 | --- | --- | --- |
-| `message.degraded` | warn | `MESSAGE_NOT_OBJECT`、`MESSAGE_BODY_NOT_STRING` 或 `MESSAGE_SWIPE_INVALID`；原始/对话索引、字段、预期约束、实际类型、相对源码位置、占位/保留正文结果与恢复动作 |
+| `message.degraded` | warn | `MESSAGE_NOT_OBJECT`、`MESSAGE_BODY_NOT_STRING` 或 `MESSAGE_SWIPE_INVALID`；只读投影字段为 `operation`、`stage`、`chatAlias`、`code`、`field`、`expected`、`actualType`、`absoluteIndex`、`conversationIndex`、`sourceLocation`、`outcome` 与 `nextAction`（无效候选另带 `swipeCount` 与安全 `swipeIndex`），不含 `messageIndex` 或 `reason` |
 | `export.content_warning` | warn | 规则未命中、处理后为空或标记未配对；具体楼层、处理阶段、需确认的跳过/处理结果，不记录规则和正文 |
 | `operation.failed` | warn | 操作/阶段、具体失败原因、白名单字段/类型/位置/数量、暂停结果及重读、修改参数或确认继续动作；不是不可恢复事故 |
 | `export.risk_confirmed` | info | 当前预览的警告数、跳过数及不可读数；不代表对未来计划永久授权 |
@@ -43,7 +43,7 @@ TT-Toolkit 日志是默认关闭的开发能力。启用后创建全局日志会
 
 聊天导出 schema 校验日志保留例如 `settings.assistant.includeRules[0].end` 的字段路径、规则序号、预期 `string` 与实际 `number`，不展开规则值、未知 key 或任意异常 context。未知异常在脱敏模式中只记录安全类别、发生操作及调用边界位置；完整模式保留经过密钥保护的异常栈。损坏聊天的降级事件在默认模式中即可定位，不能只留下笼统 `INVALID_MESSAGE`。
 
-聊天清洗的 `message.degraded` 使用 `warn`，默认脱敏字段包含 `operation`、`stage`、`messageIndex`、可选 `swipeIndex`、`field`、`expected`、`actualType`、`reason`、`sourceLocation`、`outcome` 与 `nextAction`。候选非字符串、投影不一致、reasoning 异常、冷候选读回失败等有独立原因；候选读回失败不记录未知底层错误详情。手动/自动计划与完成事件包含局部异常楼层和清除候选数量，不记录整份计划/未知候选 metadata，即使完整模式也不展开这些对象。目标冲突、身份变化、需要确认及可重试保存失败记录 `warn` 并停止当前操作；其它功能继续运行。预览成功可同时携带局部警告，不将警告冒充整批失败。
+聊天清洗的 `message.degraded` 使用 `warn`，默认脱敏字段包含 `operation`、`stage`、`messageIndex`、可选 `swipeIndex`、`field`、`expected`、`actualType`、`reason`、`sourceLocation`、`outcome` 与 `nextAction`（与只读投影的 `absoluteIndex` / `conversationIndex` / `code` 字段集区分，不混用）。候选非字符串、投影不一致、reasoning 异常、冷候选读回失败等有独立原因；候选读回失败不记录未知底层错误详情。手动/自动计划与完成事件包含局部异常楼层和清除候选数量，不记录整份计划/未知候选 metadata，即使完整模式也不展开这些对象。目标冲突、身份变化、需要确认及可重试保存失败记录 `warn` 并停止当前操作；其它功能继续运行。预览成功可同时携带局部警告，不将警告冒充整批失败。
 
 世界书加载事件已在内核订阅边界统一校验。AI 激活和冲突检测的契约失败由各自运行时记录一次 `host.event_contract_failed`（warn）：包含 `operation`（`routing.apply` 或 `suppression.filter`）、`stage: host.event-validation`、`HOST_EVENT_INVALID`、独立 `reason`、固定 `sourceLocation`、白名单 `field`（payload 或四组 lore 名称）、`expected`、`actualType`、`outcome: round-skipped` 与 `nextAction: retry-generation-or-check-host-version`。不持久化负载、条目正文、世界书名称或未知异常详情；不另加一条内核重复日志。非法事件只跳过本轮插件处理，不永久禁用功能；AI pending 被丢弃，下一次合法事件恢复交付。此分级仅覆盖该事件契约失败链路，不宣称其它世界书操作已完成审计。
 
@@ -61,7 +61,7 @@ JSON/LOG 导出和复制会在输出副本上再次遮蔽当前已登记的密�
 
 读取索引时，任何会话内或跨会话的重复 Blob key 都以 `DUPLICATE_LOG_CHUNK` 拒绝。可能已经被覆盖的原文不能靠重编号恢复；只停止日志记录，其它功能继续运行，不自动去重、删除或覆盖旧索引。用户可自行备份现有日志存储，再在“设置 / 日志”手动清空并重新启用。
 
-分块写入、容量清理和索引写入失败分别以 `LOG_BLOB_WRITE_FAILED`、`LOG_RETENTION_FAILED` 和 `LOG_INDEX_WRITE_FAILED` 发出 `warn` 诊断，记录阶段、源码位置、安全分块序号/事件数、处理结果及恢复动作，不把未知错误详情写入 console。任一阶段失败后标记会话中断，取消尚未开始的持久化批次，不再追加待写队列。记录继续使用受配置容量和 5 MiB 上限共同约束的内存尾部；停用后尾部仍可查看和导出，查看器会试读已写分块中的前段并按事件序号去重。如果前段无法读回，仍可导出内存尾部。中断会话的总记录数不是可读数；两者不等时，导出或复制前提示原因，并确认是否仅输出当前筛选的可读事件。请在重新加载或清空前先导出：内存事件不跨重载，仅能从上次持久化索引引用的分块读回。检查存储后手动清空日志再重新启用。重复索引校验同样使用 `warn`，只记录字段和安全索引，不记录原始会话 ID 或本机路径。此分级复核仅覆盖本次索引验证、分块持久化、设置保存中的容量清理及停止时索引保存；其它日志操作仍待逐项审计。
+分块写入、容量清理和索引写入失败分别以 `LOG_BLOB_WRITE_FAILED`、`LOG_RETENTION_FAILED` 和 `LOG_INDEX_WRITE_FAILED` 作为 `code`，通过白名单 `console.warn` 事件 `persistence.failed`（写分块/清理/写索引阶段）或 `index.failed`（停止时索引保存）发出 `warn` 诊断，记录操作、阶段、源码位置、安全分块序号/事件数、处理结果及恢复动作，不把未知错误详情写入 console；持久化已被阻塞或会话已收尾，因此这些诊断不追加为持久化日志事件，只由界面状态提示与开发控制台承载。宿主 console 捕获开启时，Toolkit 的回流过滤也会忽略自身四段前缀的 console 记录。任一阶段失败后标记会话中断，取消尚未开始的持久化批次，不再追加待写队列。记录继续使用受配置容量和 5 MiB 上限共同约束的内存尾部；停用后尾部仍可查看和导出，查看器会试读已写分块中的前段并按事件序号去重。如果前段无法读回，仍可导出内存尾部。中断会话的总记录数不是可读数；两者不等时，导出或复制前提示原因，并确认是否仅输出当前筛选的可读事件。请在重新加载或清空前先导出：内存事件不跨重载，仅能从上次持久化索引引用的分块读回。检查存储后手动清空日志再重新启用。重复索引校验以 `index.invalid` 同样使用白名单 `console.warn`（`warn` 级），只记录字段和安全索引，不记录原始会话 ID 或本机路径。此分级复核仅覆盖本次索引验证、分块持久化、设置保存中的容量清理及停止时索引保存；其它日志操作仍待逐项审计。
 
 在首次安装确认“清空日志”时，若宿主明确确认 `tt-toolkit/logs` 整表不存在，则按已空处理并写入空索引；不会因此启用日志。其它删除失败仍报错，不重建空索引、不丢弃保留的内存尾部。表已清空但写空索引失败时保持停用并提示检查存储后重新加载。`logs.clear_failed` 使用白名单 console `warn` 区分删表和创建空索引失败，不在日志或页面展示宿主原始异常。
 
@@ -77,6 +77,6 @@ JSON/LOG 导出和复制会在输出副本上再次遮蔽当前已登记的密�
 
 实时日志只更新有变化的列表、分页、筛选选项和状态信息，不重建正在使用的设置或搜索控件。列表保持从旧到新的时间顺序，默认打开最新一页并开启“跟随最新”；手动翻页会关闭跟随，停留在旧页时新到达的匹配日志在摘要区显示“N 条新日志 · 跳到最新”徽标，点击徽标或重新开启跟随即回到最新页。筛选、搜索或切换会话后重新以当前结果为基线统计新日志。输入法组合期间继续使用上一次已提交的查询，组合结束后才应用新查询。暂停实时更新时，当前会话的列表和筛选结果使用暂停时的事件快照并显示说明，新日志仍会继续记录，恢复后继续显示实时数据并回到最新页（跟随开启时）。跟随当前会话时，隐私模式切换等会话轮换会自动选择并显示新会话；停用日志后保留刚结束的会话并从存储读回，不会停在空白列表。用户手动查看某个历史会话时，新会话开始不会改变其选择，但可通过会话下拉切换。
 
-导出区位于日志列表之前，使用一个 JSON/LOG 格式选择器和“导出文件”“复制到剪贴板”两个操作；两种操作都严格使用当前筛选结果，空结果也会生成合法的空 JSON 或空 LOG。文件导出与聊天文档、提示词 TXT 共用 `host.exportFile()`，调用宿主保留前端接口 `utils.download(..., { throwOnFailure: true })`，不自行调用浏览器保存选择器或拼接下载链接。按宿主 delivered 布尔结果反馈完成/取消，不推测平台和保存位置。宿主负责系统交付和通知，插件不重复通知；插件诊断保持脱敏，但维护者已接受宿主在接口失败时向 console 打印原始异常（可能含路径等未知详情）的副作用。复制和导出结果也会在操作区显示即时状态：成功反馈 4.5 秒后消失，已发起/取消反馈 3 秒后消失，错误持续显示。损坏的设置需要重置设置；损坏或旧版日志索引需要清空日志，不会被自动覆盖。宿主流不可用、运行期降级、持久化失败、损坏 schema 与“没有匹配日志”使用不同状态提示。
+导出区位于日志列表之前，使用一个 JSON/LOG 格式选择器和“导出文件”“复制到剪贴板”两个操作；两种操作都严格使用当前筛选结果，空结果也会生成合法的空 JSON 或空 LOG。空 LOG 导出为合法空字符串并可由宿主保存为空文件，因此 `host.exportFile()` 的 `content` 只要求字符串类型（允许空字符串），`filename` 与 `mimeType` 仍要求非空字符串；非字符串内容或其他非法参数在调用宿主前以 `FILE_EXPORT_INPUT_INVALID` 拒绝。文件导出与聊天文档、提示词 TXT 共用 `host.exportFile()`，调用宿主保留前端接口 `utils.download(..., { throwOnFailure: true })`，不自行调用浏览器保存选择器或拼接下载链接。按宿主 delivered 布尔结果反馈完成/取消，不推测平台和保存位置。宿主负责系统交付和通知，插件不重复通知；插件诊断保持脱敏，但维护者已接受宿主在接口失败时向 console 打印原始异常（可能含路径等未知详情）的副作用。复制和导出结果也会在操作区显示即时状态：成功反馈 4.5 秒后消失，已发起/取消反馈 3 秒后消失，错误持续显示。损坏的设置需要重置设置；损坏或旧版日志索引需要清空日志，不会被自动覆盖。宿主流不可用、运行期降级、持久化失败、损坏 schema 与“没有匹配日志”使用不同状态提示。
 
 日志文件导出在序列化前记录 `export.file_started`，宿主返回后记录 `export.file_completed`（info，含 format、数量、mode 与 outcome）；取消也记录 outcome=cancelled，不再留下诊断盲区。序列化、写出和剪贴板失败使用 warn，带 operation、stage、独立 reason、固定 sourceLocation、outcome 与 nextAction，不展开未知异常详情、路径或正文。未知 AbortError 记录中止并提示无法确认是否主动取消，不自动重试；只有已核对的宿主取消结果作为正常取消。此复核只涵盖这三个 UI 操作和新导出适配器，不宣称其它未审计日志操作已完成。

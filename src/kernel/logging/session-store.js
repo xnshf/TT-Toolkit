@@ -4,6 +4,7 @@ export const LOG_TABLE = 'logs';
 export const INDEX_KEY = 'index-v2';
 const FLUSH_INTERVAL_MS = 1000;
 const FLUSH_BYTES = 256 * 1024;
+const lineCache = new WeakMap();
 
 export function sessionId() {
     return `s-${Date.now()}-${crypto.randomUUID()}`;
@@ -11,6 +12,16 @@ export function sessionId() {
 
 export function eventLine(event) {
     return `${JSON.stringify(event)}\n`;
+}
+
+export function cachedEventLine(event) {
+    let cached = lineCache.get(event);
+    if (!cached) {
+        const text = eventLine(event);
+        cached = { text, bytes: bytes(text) };
+        lineCache.set(event, cached);
+    }
+    return cached;
 }
 
 export function bytes(text) {
@@ -23,18 +34,57 @@ export function cloneSession(session) {
 
 export { FLUSH_BYTES };
 
+function liveEntryCount(logger) {
+    const { entryBuffer, entryHead } = logger.mutable;
+    return entryBuffer.length - entryHead;
+}
+
+function firstMemoryEvent(logger) {
+    const { entryBuffer, entryHead } = logger.mutable;
+    return entryHead < entryBuffer.length ? entryBuffer[entryHead] : undefined;
+}
+
+// 用游标代替逐条 shift() 搬移数组；只在死前缀足够大时做一次摊销压缩。
+function shiftMemoryEvent(logger) {
+    const mutable = logger.mutable;
+    const buffer = mutable.entryBuffer;
+    if (mutable.entryHead >= buffer.length)
+        return undefined;
+    const removed = buffer[mutable.entryHead];
+    buffer[mutable.entryHead] = undefined;
+    mutable.entryHead += 1;
+    if (mutable.entryHead >= buffer.length) {
+        mutable.entryBuffer = [];
+        mutable.entryHead = 0;
+        return removed;
+    }
+    if (mutable.entryHead > 256 && mutable.entryHead * 2 > buffer.length) {
+        mutable.entryBuffer = buffer.slice(mutable.entryHead);
+        mutable.entryHead = 0;
+    }
+    return removed;
+}
+
+// 同一事件在计量、内存裁剪与落盘沿用缓存的 JSONL 文本与字节数。
+export function appendMemoryEvent(logger, event) {
+    const line = cachedEventLine(event);
+    logger.mutable.entryBuffer.push(event);
+    logger.memoryBytes += line.bytes;
+    return line.bytes;
+}
+
 // 内存中保留的当前会话事件受用户上限与 5 MiB 双重约束：只丢弃最旧的整条事件。
 // 被裁剪的事件可能仍保存在已写分块中，计数用于查看器说明省略范围与来源。
 export function trimMemory(logger) {
     const limit = Math.min(logger.mutable.settings.maxBytes, 5 * 1024 * 1024);
-    while (logger.memoryBytes > limit && logger.mutable.currentEntries.length > 1) {
-        const removed = logger.mutable.currentEntries.shift();
-        if (removed) {
-            const removedBytes = bytes(eventLine(removed));
-            logger.memoryBytes -= removedBytes;
-            logger.mutable.currentTrimmedEvents += 1;
-            logger.mutable.currentTrimmedBytes += removedBytes;
-        }
+    while (logger.memoryBytes > limit && liveEntryCount(logger) > 1) {
+        const removed = shiftMemoryEvent(logger);
+        if (!removed)
+            break;
+        const removedBytes = cachedEventLine(removed).bytes;
+        logger.memoryBytes -= removedBytes;
+        logger.mutable.currentTrimmedEvents += 1;
+        logger.mutable.currentTrimmedBytes += removedBytes;
     }
 }
 
@@ -67,7 +117,7 @@ export async function flush(logger) {
         // 已排队的批次也必须服从前一批触发的暂停。
         if (!logger.persistenceAvailable || logger.current !== session)
             return;
-        const text = batch.map(eventLine).join('');
+        const text = batch.map(event => cachedEventLine(event).text).join('');
         const blob = new Blob([text], { type: 'application/x-ndjson' });
         const chunkSequence = logger.nextChunkSequence++;
         const key = `${session.id}.${String(chunkSequence).padStart(6, '0')}.jsonl`;
@@ -122,9 +172,13 @@ export async function enforceRetention(logger) {
         logger.current.bytes -= oldestChunk.bytes;
         logger.current.droppedBytes += oldestChunk.bytes;
         total -= oldestChunk.bytes;
-        while (logger.mutable.currentEntries[0] && logger.mutable.currentEntries[0].sequence <= oldestChunk.lastSequence)
-            logger.mutable.currentEntries.shift();
-        logger.memoryBytes = logger.mutable.currentEntries.reduce((sum, event) => sum + bytes(eventLine(event)), 0);
+        while (firstMemoryEvent(logger)?.sequence <= oldestChunk.lastSequence)
+            shiftMemoryEvent(logger);
+        const { entryBuffer, entryHead } = logger.mutable;
+        let memoryBytes = 0;
+        for (let index = entryHead; index < entryBuffer.length; index += 1)
+            memoryBytes += cachedEventLine(entryBuffer[index]).bytes;
+        logger.memoryBytes = memoryBytes;
     }
     logger.syncSessions();
 }
