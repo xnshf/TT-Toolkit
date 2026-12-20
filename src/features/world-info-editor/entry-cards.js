@@ -2,41 +2,74 @@ import { actionButton, h } from '../../ui/dom.js';
 import { confirmDanger } from '../../ui/confirm.js';
 import { estimateTokens, POSITION_OPTIONS } from './schema.js';
 
+export const LIST_PAGE_SIZE = 50;
+
 // 左侧条目卡片列表。结构异常的条目只禁用这一行的编辑，整本世界书仍可浏览。
 export function createEntryCards({ runtime, view, target, runNavigating }) {
-    function renderCards(list) {
+    function renderCards(list, pager = null) {
         const entries = runtime.getFilteredEntries();
-        list.replaceChildren(...(entries.length
-            ? entries.map(entry => renderEntryCard(entry))
+        const pageCount = Math.max(1, Math.ceil(entries.length / LIST_PAGE_SIZE));
+        const page = Math.min(Math.max(0, Number.isInteger(view.listPage) ? view.listPage : 0), pageCount - 1);
+        view.listPage = page;
+        const start = page * LIST_PAGE_SIZE;
+        const visible = entries.slice(start, start + LIST_PAGE_SIZE);
+        list.replaceChildren(...(visible.length
+            ? visible.map(entry => renderEntryCard(entry))
             : [h('div', { className: 'wie-empty-hint', text: '未找到匹配的条目。' })]));
+        if (pager) {
+            pager.update(page, pageCount);
+            pager.element.hidden = pageCount <= 1;
+        }
     }
 
     function renderBrokenEntryCard(entry) {
+        const key = entry.uid;
         const removeBtn = actionButton('删除', () => {
             void runNavigating(async () => {
                 const confirmedTarget = {
                     world: runtime.state.selectedWorld,
-                    value: runtime.state.worldData?.entries?.[entry.uid],
+                    value: runtime.state.worldData?.entries?.[key],
                 };
                 const confirmed = await confirmDanger(target.ownerDocument, {
-                    title: `确认删除结构异常的条目 #${entry.uid}`,
+                    title: `确认删除结构异常的条目 #${key}`,
                     message: '只会从世界书文件中移除这一条。删除无法撤销，如需保留原数据，请先自行备份世界书。',
                     confirmLabel: '删除条目',
                 });
                 if (confirmed)
-                    await runtime.deleteEntry(entry.uid, { confirmedTarget });
+                    await runtime.deleteEntry(key, { confirmedTarget });
             });
         }, { className: 'danger-button' });
-        return h('article', { className: 'wie-card wie-card-broken', dataset: { uid: String(entry.uid) } },
+        const repairBtn = entry.uidMismatch ? actionButton('修复 UID', () => {
+            void runNavigating(async () => {
+                const confirmedTarget = {
+                    world: runtime.state.selectedWorld,
+                    value: runtime.state.worldData?.entries?.[key],
+                };
+                const confirmed = await confirmDanger(target.ownerDocument, {
+                    title: `确认修复条目 #${key} 的 UID`,
+                    message: `条目在文件中的键为 #${key}，内部 uid 字段为 ${String(entry.entryUid)}。修复只会把内部 uid 改为与键一致，不修改其它字段。如需保留原数据，请先自行备份世界书。`,
+                    confirmLabel: '修复 UID',
+                    confirmClass: 'primary',
+                });
+                if (confirmed)
+                    await runtime.repairEntryUid(key, { confirmedTarget });
+            });
+        }, { className: 'secondary' }) : null;
+        return h('article', { className: 'wie-card wie-card-broken', dataset: { uid: String(key) } },
             h('div', { className: 'wie-card-head' },
                 h('div', { className: 'wie-card-title-group' },
-                    h('span', { className: 'wie-card-uid', text: `#${entry.uid}` }),
-                    h('strong', { className: 'wie-card-title', text: entry.comment }),
+                    h('span', { className: 'wie-card-uid', text: `#${key}` }),
+                    h('strong', { className: 'wie-card-title', text: entry.comment || '(未命名条目)' }),
                 ),
-                removeBtn,
+                h('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap;' }, repairBtn, removeBtn),
             ),
             h('div', { className: 'wie-card-keys' },
-                h('span', { className: 'wie-tag', text: '结构异常，无法在编辑器中修改' }),
+                entry.uidMismatch
+                    ? h('span', { className: 'wie-tag', text: '结构异常（UID 不一致）' })
+                    : h('span', { className: 'wie-tag', text: '结构异常，无法在编辑器中修改' }),
+                entry.uidMismatch
+                    ? h('span', { className: 'wie-tag', text: `内部 uid 字段：${String(entry.entryUid)}` })
+                    : null,
             ),
         );
     }
@@ -45,7 +78,7 @@ export function createEntryCards({ runtime, view, target, runNavigating }) {
         const state = runtime.state;
         if (entry.broken)
             return renderBrokenEntryCard(entry);
-        const isSelected = state.selectedUid === entry.uid;
+        const isSelected = state.selectedUid !== null && String(state.selectedUid) === String(entry.uid);
         const isDisabled = entry.disable;
 
         const card = h('article', {

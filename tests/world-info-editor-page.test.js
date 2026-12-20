@@ -2,6 +2,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { mountWorldInfoEditorPage } from '../src/features/world-info-editor/WorldInfoEditorPage.js';
 import { WorldInfoEditorRuntime } from '../src/features/world-info-editor/runtime.js';
 
+function createEntryMap(count, special = {}) {
+    const entries = {};
+    for (let uid = 1; uid <= count; uid++) {
+        entries[uid] = {
+            uid, comment: special[uid] ?? `条目 ${uid}`, key: [], keysecondary: [],
+            selective: false, content: `正文 ${uid}`, constant: false, disable: false,
+            order: uid, position: 0,
+        };
+    }
+    return entries;
+}
+
 function createMockHost() {
     const store = {
         MyLore: {
@@ -208,13 +220,18 @@ describe('WorldInfoEditorPage', () => {
             await runtime.saveCurrentDraft();
             expect(target.querySelector('.wie-form-row input[type="text"]')).toBe(comment);
             expect(document.activeElement).toBe(comment);
-            const search = target.querySelector('.wie-search-box input');
-            search.focus();
-            search.value = '图书馆';
-            search.dispatchEvent(new Event('input'));
-            expect(target.querySelector('.wie-search-box input')).toBe(search);
-            expect(document.activeElement).toBe(search);
-            expect(target.querySelectorAll('.wie-card')).toHaveLength(1);
+            vi.useFakeTimers();
+            try {
+                const search = target.querySelector('.wie-search-box input');
+                search.focus();
+                search.value = '图书馆';
+                search.dispatchEvent(new Event('input'));
+                expect(target.querySelector('.wie-search-box input')).toBe(search);
+                expect(document.activeElement).toBe(search);
+                await vi.advanceTimersByTimeAsync(250);
+                expect(target.querySelectorAll('.wie-card')).toHaveLength(1);
+            }
+            finally { vi.useRealTimers(); }
         }
         finally { dispose(); target.remove(); }
     });
@@ -226,6 +243,7 @@ describe('WorldInfoEditorPage', () => {
         const dispose = mountWorldInfoEditorPage(target, { runtime, enabled: true, setEnabled: vi.fn() });
         try {
             await vi.waitFor(() => expect(target.querySelectorAll('.wie-card')).toHaveLength(2));
+            vi.useFakeTimers();
             const search = target.querySelector('.wie-search-box input');
             expect(search.type).toBe('search');
 
@@ -238,6 +256,8 @@ describe('WorldInfoEditorPage', () => {
             search.value = '图书馆';
             search.dispatchEvent(new CompositionEvent('compositionend'));
             expect(runtime.state.searchQuery).toBe('图书馆');
+            expect(target.querySelectorAll('.wie-card')).toHaveLength(2);
+            await vi.advanceTimersByTimeAsync(250);
             expect(target.querySelectorAll('.wie-card')).toHaveLength(1);
 
             target.querySelector('.wie-search-clear').click();
@@ -247,9 +267,80 @@ describe('WorldInfoEditorPage', () => {
             search.value = '图书馆';
             search.dispatchEvent(new Event('input'));
             expect(runtime.state.searchQuery).toBe('图书馆');
+            await vi.advanceTimersByTimeAsync(250);
             expect(target.querySelectorAll('.wie-card')).toHaveLength(1);
         }
+        finally { vi.useRealTimers(); dispose(); target.remove(); }
+    });
+
+    it('pages a long entry list and updates the pager without rebuilding the whole book', async () => {
+        const target = document.body.appendChild(document.createElement('div'));
+        const host = createMockHost();
+        host._store.MyLore.entries = createEntryMap(120);
+        const runtime = new WorldInfoEditorRuntime(host);
+        const dispose = mountWorldInfoEditorPage(target, { runtime, enabled: true, setEnabled: vi.fn() });
+        try {
+            await vi.waitFor(() => expect(target.querySelectorAll('.wie-card')).toHaveLength(50));
+            const pager = () => target.querySelector('.wie-list-pane .pager');
+            expect(pager()).not.toBeNull();
+            expect(pager().hidden).toBe(false);
+            expect(pager().textContent).toContain('1 / 3');
+            expect(target.querySelector('.wie-card').dataset.uid).toBe('1');
+            const buttons = () => [...pager().querySelectorAll('button')];
+            expect(buttons()[0].disabled).toBe(true);
+            expect(buttons()[1].disabled).toBe(false);
+
+            buttons()[1].click();
+            expect(target.querySelectorAll('.wie-card')).toHaveLength(50);
+            expect(target.querySelector('.wie-card').dataset.uid).toBe('51');
+            expect(pager().textContent).toContain('2 / 3');
+
+            buttons()[1].click();
+            expect(target.querySelectorAll('.wie-card')).toHaveLength(20);
+            expect(target.querySelector('.wie-card').dataset.uid).toBe('101');
+            expect(pager().textContent).toContain('3 / 3');
+            expect(buttons()[1].disabled).toBe(true);
+            expect(buttons()[0].disabled).toBe(false);
+
+            buttons()[0].click();
+            expect(target.querySelector('.wie-card').dataset.uid).toBe('51');
+        }
         finally { dispose(); target.remove(); }
+    });
+
+    it('debounces search rebuilds and returns to the first page when the query changes', async () => {
+        const target = document.body.appendChild(document.createElement('div'));
+        const host = createMockHost();
+        host._store.MyLore.entries = createEntryMap(60, { 55: '条目 55 特殊目标关键字' });
+        const runtime = new WorldInfoEditorRuntime(host);
+        const dispose = mountWorldInfoEditorPage(target, { runtime, enabled: true, setEnabled: vi.fn() });
+        try {
+            await vi.waitFor(() => expect(target.querySelectorAll('.wie-card')).toHaveLength(50));
+            const pager = () => target.querySelector('.wie-list-pane .pager');
+            const next = pager().querySelectorAll('button')[1];
+            next.click();
+            expect(target.querySelectorAll('.wie-card')).toHaveLength(10);
+            expect(pager().textContent).toContain('2 / 2');
+
+            vi.useFakeTimers();
+            const filtered = vi.spyOn(runtime, 'getFilteredEntries');
+            const search = target.querySelector('.wie-search-box input');
+            search.focus();
+            for (const value of ['特', '特殊', '特殊目标']) {
+                search.value = value;
+                search.dispatchEvent(new Event('input'));
+            }
+            expect(runtime.state.searchQuery).toBe('特殊目标');
+            expect(filtered).not.toHaveBeenCalled();
+            expect(target.querySelectorAll('.wie-card')).toHaveLength(10);
+
+            await vi.advanceTimersByTimeAsync(250);
+            expect(filtered).toHaveBeenCalledTimes(1);
+            expect(target.querySelectorAll('.wie-card')).toHaveLength(1);
+            expect(target.querySelector('.wie-card').textContent).toContain('特殊目标关键字');
+            expect(pager().hidden).toBe(true);
+        }
+        finally { vi.useRealTimers(); dispose(); target.remove(); }
     });
 
     it('expires a notice without replacing a focused trigger-word input or losing its pending word', async () => {
@@ -446,6 +537,45 @@ describe('WorldInfoEditorPage', () => {
         finally { unmount(); target.remove(); }
     });
 
+    it('keeps the narrow save chip and recovery buttons in sync when autosave fails during typing', async () => {
+        const target = document.createElement('div');
+        document.body.append(target);
+        const host = createMockHost();
+        const runtime = new WorldInfoEditorRuntime(host);
+        const unmount = mountWorldInfoEditorPage(target, { runtime, enabled: true, setEnabled: vi.fn() });
+        try {
+            await vi.waitFor(() => expect(target.querySelector('.wie-textarea')).not.toBeNull());
+            const textarea = target.querySelector('.wie-textarea');
+            textarea.focus();
+            expect(document.activeElement).toBe(textarea);
+            host.saveWorldInfo.mockRejectedValueOnce(new Error('write blocked'));
+            textarea.value = 'draft while typing';
+            textarea.dispatchEvent(new Event('input'));
+            await runtime.saveCurrentDraft().catch(() => {});
+
+            expect(document.activeElement).toBe(textarea);
+            expect(target.querySelector('.wie-mobile-save').textContent).toContain('保存失败');
+            const bar = target.querySelector('.wie-error-bar');
+            expect(bar.classList.contains('hidden')).toBe(false);
+            expect(bar.textContent).toContain('保存失败：write blocked');
+            const retry = bar.querySelector('[data-control="retry-save"]');
+            const reread = bar.querySelector('[data-control="reread-world"]');
+            expect(retry.hidden).toBe(false);
+            expect(reread.hidden).toBe(false);
+
+            await runtime.saveCurrentDraft();
+            expect(target.querySelector('.wie-mobile-save').textContent).toContain('已保存');
+            expect(bar.classList.contains('hidden')).toBe(true);
+            expect(retry.hidden).toBe(true);
+            expect(reread.hidden).toBe(true);
+            expect(document.activeElement).toBe(textarea);
+        }
+        finally {
+            unmount();
+            target.remove();
+        }
+    });
+
     it('saves a dirty draft before returning to the list on mobile', async () => {
         const target = document.createElement('div');
         document.body.append(target);
@@ -481,5 +611,86 @@ describe('WorldInfoEditorPage image separation', () => {
             expect(target.textContent).not.toContain('条目图片');
             expect(target.querySelector('input[type=file]')).toBeNull();
         } finally { unmount(); }
+    });
+});
+
+describe('WorldInfoEditorPage authoritative entry keys', () => {
+    it('shows uid-mismatched entries as anomalous by key and repairs them only after confirmation', async () => {
+        const target = document.body.appendChild(document.createElement('div'));
+        const host = createMockHost();
+        host._store.MyLore.entries = {
+            5: { uid: 7, comment: '错位条目', content: 'five', key: [], keysecondary: [], selective: false, disable: false, constant: false, order: 100 },
+            7: { uid: 7, comment: '正常条目', content: 'seven', key: [], keysecondary: [], selective: false, disable: false, constant: false, order: 100 },
+        };
+        const runtime = new WorldInfoEditorRuntime(host);
+        const unmount = mountWorldInfoEditorPage(target, { runtime, enabled: true, setEnabled: vi.fn() });
+        try {
+            await vi.waitFor(() => expect(target.querySelectorAll('.wie-card')).toHaveLength(2));
+            const bad = target.querySelector('.wie-card-broken[data-uid="5"]');
+            expect(bad).not.toBeNull();
+            expect(bad.textContent).toContain('#5');
+            expect(bad.textContent).toContain('结构异常（UID 不一致）');
+            const good = target.querySelector('.wie-card[data-uid="7"]');
+            expect(good.classList.contains('wie-card-broken')).toBe(false);
+
+            good.click();
+            await vi.waitFor(() => expect(target.querySelector('input[aria-label="标题 / 注释"]')?.value).toBe('正常条目'));
+
+            const repairButton = () => [...target.querySelectorAll('.wie-card-broken[data-uid="5"] button')]
+                .find(button => button.textContent.includes('修复 UID'));
+            repairButton().click();
+            let dialog = document.querySelector('dialog.ttk-confirm[open]');
+            expect(dialog?.textContent).toContain('#5');
+            dialog.querySelector('button').click();
+            await vi.waitFor(() => expect(document.querySelector('dialog.ttk-confirm[open]')).toBeNull());
+            expect(host.saveWorldInfo).not.toHaveBeenCalled();
+            expect(host._store.MyLore.entries[5].uid).toBe(7);
+
+            repairButton().click();
+            dialog = document.querySelector('dialog.ttk-confirm[open]');
+            [...dialog.querySelectorAll('button')].find(button => button.textContent === '修复 UID').click();
+            await vi.waitFor(() => expect(host._store.MyLore.entries[5].uid).toBe(5));
+            expect(host._store.MyLore.entries[7].uid).toBe(7);
+            await vi.waitFor(() => expect(target.querySelector('.wie-card-broken')).toBeNull());
+            expect(target.querySelector('.wie-card[data-uid="5"]').textContent).not.toContain('结构异常');
+            expect(runtime.getStats()).toMatchObject({ total: 2, active: 2 });
+            target.querySelector('.wie-card[data-uid="5"]').click();
+            await vi.waitFor(() => expect(target.querySelector('input[aria-label="标题 / 注释"]')?.value).toBe('错位条目'));
+        }
+        finally {
+            document.querySelector('dialog.ttk-confirm')?.remove();
+            unmount();
+            target.remove();
+        }
+    });
+
+    it('deletes a uid-mismatched entry by its original key without touching the internal uid target', async () => {
+        const target = document.body.appendChild(document.createElement('div'));
+        const host = createMockHost();
+        host._store.MyLore.entries = {
+            5: { uid: 6, comment: '错位待删', content: 'five', key: [], keysecondary: [], selective: false, disable: false, constant: false, order: 100 },
+            6: { uid: 6, comment: '正常保留', content: 'six', key: [], keysecondary: [], selective: false, disable: false, constant: false, order: 100 },
+        };
+        const runtime = new WorldInfoEditorRuntime(host);
+        const unmount = mountWorldInfoEditorPage(target, { runtime, enabled: true, setEnabled: vi.fn() });
+        try {
+            await vi.waitFor(() => expect(target.querySelectorAll('.wie-card')).toHaveLength(2));
+            const bad = target.querySelector('.wie-card-broken[data-uid="5"]');
+            expect(bad).not.toBeNull();
+            expect(bad.textContent).toContain('结构异常（UID 不一致）');
+            bad.querySelector('.danger-button').click();
+            const dialog = document.querySelector('dialog.ttk-confirm[open]');
+            expect(dialog?.textContent).toContain('#5');
+            dialog.querySelector('.danger-button').click();
+            await vi.waitFor(() => expect(host._store.MyLore.entries).not.toHaveProperty('5'));
+            expect(host._store.MyLore.entries[6]).toEqual({ uid: 6, comment: '正常保留', content: 'six', key: [], keysecondary: [], selective: false, disable: false, constant: false, order: 100 });
+            await vi.waitFor(() => expect(target.querySelectorAll('.wie-card')).toHaveLength(1));
+            expect(target.querySelector('.wie-card[data-uid="6"]').classList.contains('wie-card-broken')).toBe(false);
+        }
+        finally {
+            document.querySelector('dialog.ttk-confirm')?.remove();
+            unmount();
+            target.remove();
+        }
     });
 });

@@ -35,6 +35,7 @@ export function createDetailView({ runtime, view, target, render, runNavigating,
 
     function renderDetailHeader(draft) {
         const state = runtime.state;
+        const key = state.selectedUid ?? draft.uid;
         const { text: statusText, className: statusClass } = statusLabel(state);
 
         const statusEl = h('span', { className: `wie-status-indicator ${statusClass}`, attrs: { role: 'status' } },
@@ -55,19 +56,19 @@ export function createDetailView({ runtime, view, target, render, runNavigating,
 
         const duplicateBtn = actionButton('📋 复制', () => {
             void runNavigating(async () => {
-                await runtime.duplicateEntry(draft.uid);
+                await runtime.duplicateEntry(key);
             });
         }, { className: 'secondary' });
 
         const deleteBtn = actionButton('🗑️ 删除', () => {
             void runNavigating(async () => {
                 const confirmed = await confirmDanger(target.ownerDocument, {
-                    title: `确认删除条目 #${draft.uid}`,
+                    title: `确认删除条目 #${key}`,
                     message: `确定要永久删除条目「${draft.comment || '未命名'}」吗？`,
                     confirmLabel: '删除条目',
                 });
                 if (confirmed) {
-                    await runtime.deleteEntry(draft.uid);
+                    await runtime.deleteEntry(key);
                     view.mobileSubView = 'list';
                 }
             });
@@ -81,7 +82,7 @@ export function createDetailView({ runtime, view, target, render, runNavigating,
             h('div', { className: 'wie-detail-title-group' },
                 h('div', {},
                     h('div', { className: 'wie-detail-h1' },
-                        h('span', { text: `#${draft.uid}` }),
+                        h('span', { text: `#${key}` }),
                         h('span', { className: 'wie-detail-name', text: draft.comment || '(未命名条目)' }),
                         draft.constant ? h('span', { className: 'wie-badge wie-badge-constant', text: '常驻' }) : null,
                     ),
@@ -111,7 +112,7 @@ export function createDetailView({ runtime, view, target, render, runNavigating,
                 view.zenMode = false;
                 render();
             }, { className: 'secondary' }),
-            h('span', { style: 'font-size: 13px; font-weight: 600;', text: `全屏写作: #${draft.uid} ${draft.comment || ''}` }),
+            h('span', { style: 'font-size: 13px; font-weight: 600;', text: `全屏写作: #${runtime.state.selectedUid ?? draft.uid} ${draft.comment || ''}` }),
             actionButton('完成', () => {
                 view.zenMode = false;
                 render();

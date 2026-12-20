@@ -4,11 +4,14 @@ import {
     convertEntryUserPlaceholders,
     createDefaultWorldInfoEditorSettings,
     createNewEntry,
+    entryUidMismatch,
     getFreeWorldEntryUid,
     isEditorEntry,
+    normalizeEntryKey,
     parseWorldInfoEditorSettings,
 } from './schema.js';
 import { filterEntries, statsForEntries, summarizeEntries } from './entry-list.js';
+import { repairEntryUid as repairEntryUidImpl } from './entry-repair.js';
 import { readEntryImageBindingSafe } from '../world-info-images/schema.js';
 
 const AUTOSAVE_DEBOUNCE_MS = 1000;
@@ -21,6 +24,7 @@ export class WorldInfoEditorRuntime {
         this.listeners = new Set();
         this.autoSaveTimer = null;
         this.pending = null;
+        this.statsCache = null;
         this.revision = 0;
         this.baseline = null;
         this.settingsLoaded = false;
@@ -192,9 +196,10 @@ export class WorldInfoEditorRuntime {
     }
 
     setEntry(uid) {
-        const raw = uid === null ? null : this.state.worldData?.entries?.[uid];
-        const editable = isEditorEntry(raw);
-        this.state.selectedUid = editable ? (Number.isFinite(Number(uid)) ? Number(uid) : uid) : null;
+        const key = uid === null || uid === undefined ? null : normalizeEntryKey(uid);
+        const raw = key === null ? null : this.state.worldData?.entries?.[key];
+        const editable = isEditorEntry(raw) && !entryUidMismatch(raw, key);
+        this.state.selectedUid = editable ? key : null;
         this.state.currentDraft = editable ? structuredClone(raw) : null;
         this.state.dirty = false;
         this.state.saveStatus = 'idle';
@@ -205,11 +210,15 @@ export class WorldInfoEditorRuntime {
 
     async selectEntry(uid) {
         await this.flush();
-        if (!Object.hasOwn(this.state.worldData?.entries ?? {}, uid))
+        const key = normalizeEntryKey(uid);
+        const entries = this.state.worldData?.entries ?? {};
+        if (!Object.hasOwn(entries, key))
             throw new ToolkitError('WORLD_INFO_ENTRY_MISSING', '条目不存在，请刷新列表。');
-        if (!isEditorEntry(this.state.worldData.entries[uid]))
+        if (!isEditorEntry(entries[key]))
             throw new ToolkitError('WORLD_INFO_ENTRY_INVALID', '该条目结构异常，编辑器不会改写它；可删除后用外部工具修复世界书。');
-        this.setEntry(uid);
+        if (entryUidMismatch(entries[key], key))
+            throw new ToolkitError('WORLD_INFO_ENTRY_INVALID', '该条目结构异常（UID 不一致），编辑器不会改写它；请先修复 UID 或删除。');
+        this.setEntry(key);
     }
 
     updateDraftField(field, value) {
@@ -390,9 +399,12 @@ export class WorldInfoEditorRuntime {
 
     async duplicateEntry(uid) {
         await this.flush();
-        const original = this.state.worldData?.entries?.[uid];
-        if (!original)
+        const key = normalizeEntryKey(uid);
+        const original = this.state.worldData?.entries?.[key];
+        if (!Object.hasOwn(this.state.worldData?.entries ?? {}, key))
             throw new ToolkitError('WORLD_INFO_ENTRY_MISSING', '条目不存在。');
+        if (!isEditorEntry(original) || entryUidMismatch(original, key))
+            throw new ToolkitError('WORLD_INFO_ENTRY_INVALID', '该条目结构异常（UID 不一致），无法复制；请先修复 UID 或删除。');
         const newUid = getFreeWorldEntryUid(this.state.worldData);
         await this.commit(data => {
             data.entries[newUid] = { ...structuredClone(original), uid: newUid, comment: `${original.comment || '未命名'} (副本)` };
@@ -401,16 +413,17 @@ export class WorldInfoEditorRuntime {
     }
 
     async deleteEntry(uid, { confirmedTarget } = {}) {
+        const key = normalizeEntryKey(uid);
         // Deleting the currently selected dirty entry is intentional, not an implicit flush.
-        if (this.state.selectedUid === null || String(uid) !== String(this.state.selectedUid))
+        if (this.state.selectedUid === null || String(key) !== String(this.state.selectedUid))
             await this.flush();
         else
             this.cancelTimer();
         let stage = 'validate-target';
         const checkTarget = (entries, world) => {
-            if (!Object.hasOwn(entries, uid))
+            if (!Object.hasOwn(entries, key))
                 throw new ToolkitError('WORLD_INFO_ENTRY_MISSING', '条目不存在，请刷新列表。');
-            if (confirmedTarget && (confirmedTarget.world !== world || !sameJsonValue(confirmedTarget.value, entries[uid])))
+            if (confirmedTarget && (confirmedTarget.world !== world || !sameJsonValue(confirmedTarget.value, entries[key])))
                 throw new ToolkitError('WORLD_INFO_DELETE_STALE', '确认后目标条目已变化，没有删除；请刷新并重新确认。');
         };
         try {
@@ -418,7 +431,7 @@ export class WorldInfoEditorRuntime {
             stage = 'commit';
             await this.commit((data, name) => {
                 checkTarget(data.entries, name);
-                delete data.entries[uid];
+                delete data.entries[key];
             });
         }
         catch (error) {
@@ -434,13 +447,21 @@ export class WorldInfoEditorRuntime {
         this.setEntry(Object.keys(this.state.worldData.entries)[0] ?? null);
     }
 
+    async repairEntryUid(uid, options) {
+        return repairEntryUidImpl(this, uid, options);
+    }
+
     async toggleEntryActive(uid, active) {
         await this.flush();
-        if (!Object.hasOwn(this.state.worldData?.entries ?? {}, uid))
+        const key = normalizeEntryKey(uid);
+        const entries = this.state.worldData?.entries ?? {};
+        if (!Object.hasOwn(entries, key))
             throw new ToolkitError('WORLD_INFO_ENTRY_MISSING', '条目不存在。');
-        await this.commit(data => { data.entries[uid].disable = !active; });
-        if (Number(uid) === this.state.selectedUid)
-            this.state.currentDraft = structuredClone(this.state.worldData.entries[uid]);
+        if (!isEditorEntry(entries[key]) || entryUidMismatch(entries[key], key))
+            throw new ToolkitError('WORLD_INFO_ENTRY_INVALID', '该条目结构异常（UID 不一致），不会在编辑器中改写它；请先修复 UID 或删除。');
+        await this.commit(data => { data.entries[key].disable = !active; });
+        if (this.state.selectedUid !== null && String(key) === String(this.state.selectedUid) && isEditorEntry(this.state.worldData?.entries?.[key]))
+            this.state.currentDraft = structuredClone(this.state.worldData.entries[key]);
         this.notify();
     }
 
@@ -463,13 +484,16 @@ export class WorldInfoEditorRuntime {
         if (!draft)
             return items;
         const { binding, invalid } = readEntryImageBindingSafe(draft);
-        return items.map(item => (String(item.uid) === String(draft.uid)
+        return items.map(item => (this.state.selectedUid !== null && String(item.uid) === String(this.state.selectedUid)
             ? { ...item, hasImage: Boolean(binding), imageInvalid: invalid, imageBinding: binding }
             : item));
     }
 
     getStats() {
-        return statsForEntries(this.state.worldData?.entries);
+        const entries = this.state.worldData?.entries;
+        if (!this.statsCache || this.statsCache.entries !== entries)
+            this.statsCache = { entries, stats: Object.freeze(statsForEntries(entries)) };
+        return this.statsCache.stats;
     }
 }
 

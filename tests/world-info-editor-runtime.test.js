@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { WorldInfoEditorRuntime } from '../src/features/world-info-editor/runtime.js';
+import { entryUidMismatch, normalizeEntryKey } from '../src/features/world-info-editor/schema.js';
 
 function createMockHost(worlds = {}) {
     const dataStore = structuredClone(worlds);
@@ -474,6 +475,129 @@ describe('WorldInfoEditorRuntime malformed entries', () => {
             operation: 'delete_entry', stage: reload ? 'validate-target' : 'commit',
             kind: code, outcome: 'deletion-not-confirmed', nextAction: 'reload-and-review',
         } });
+    });
+});
+
+describe('WorldInfoEditorRuntime authoritative entry keys', () => {
+    it('normalizes only canonical numeric keys and detects uid field mismatches', () => {
+        expect(normalizeEntryKey('7')).toBe(7);
+        expect(normalizeEntryKey(7)).toBe(7);
+        expect(normalizeEntryKey('03')).toBe('03');
+        expect(entryUidMismatch({ uid: 7 }, 5)).toBe(true);
+        expect(entryUidMismatch({ uid: 5 }, 5)).toBe(false);
+        expect(entryUidMismatch({ uid: '03' }, '03')).toBe(false);
+        expect(entryUidMismatch({ uid: 3 }, '03')).toBe(true);
+        expect(entryUidMismatch({}, 5)).toBe(false);
+    });
+
+    it('locates uid-mismatched entries by key instead of their internal uid', async () => {
+        const host = createMockHost({ LoreChat: { entries: {
+            5: { uid: 7, comment: '错位条目', content: 'five' },
+            7: { uid: 7, comment: '正常条目', content: 'seven' },
+        } } });
+        const runtime = new WorldInfoEditorRuntime(host);
+        await runtime.init();
+
+        expect(runtime.state.selectedUid).toBeNull();
+        expect(runtime.state.currentDraft).toBeNull();
+        const items = runtime.getFilteredEntries();
+        expect(items.find(item => String(item.uid) === '5')).toMatchObject({
+            uid: 5, broken: true, uidMismatch: true, entryUid: 7, comment: '错位条目',
+        });
+        expect(items.find(item => String(item.uid) === '7')).toMatchObject({ uid: 7, broken: false, uidMismatch: false });
+
+        await expect(runtime.selectEntry(5)).rejects.toMatchObject({ code: 'WORLD_INFO_ENTRY_INVALID' });
+        await expect(runtime.toggleEntryActive(5, false)).rejects.toMatchObject({ code: 'WORLD_INFO_ENTRY_INVALID' });
+        await runtime.selectEntry(7);
+        expect(runtime.state.currentDraft.comment).toBe('正常条目');
+
+        await runtime.deleteEntry(5);
+        expect(host._store.LoreChat.entries).not.toHaveProperty('5');
+        expect(host._store.LoreChat.entries[7]).toMatchObject({ uid: 7, comment: '正常条目' });
+    });
+
+    it('repairs only the uid field after confirmation and refuses a stale target', async () => {
+        const host = createMockHost({ LoreChat: { entries: {
+            7: { uid: 5, comment: '错位条目', content: 'original', extensions: { vendor: 'keep' } },
+        } } });
+        const log = { warn: vi.fn() };
+        const runtime = new WorldInfoEditorRuntime(host, log);
+        await runtime.init();
+
+        const staleTarget = { world: 'LoreChat', value: structuredClone(host._store.LoreChat.entries[7]) };
+        host._store.LoreChat.entries[7] = { ...structuredClone(host._store.LoreChat.entries[7]), comment: '外部修改' };
+        await runtime.refreshWorlds();
+        await expect(runtime.repairEntryUid(7, { confirmedTarget: staleTarget })).rejects.toMatchObject({ code: 'WORLD_INFO_REPAIR_STALE' });
+        expect(host.saveWorldInfo).not.toHaveBeenCalled();
+        expect(host._store.LoreChat.entries[7].uid).toBe(5);
+        expect(log.warn).toHaveBeenCalledWith('world_info.entry_repair_failed', { data: {
+            operation: 'repair_entry_uid', stage: 'validate-target', kind: 'WORLD_INFO_REPAIR_STALE',
+            outcome: 'repair-not-confirmed', nextAction: 'reload-and-review',
+        } });
+
+        const freshTarget = { world: 'LoreChat', value: structuredClone(host._store.LoreChat.entries[7]) };
+        await runtime.repairEntryUid(7, { confirmedTarget: freshTarget });
+        expect(host._store.LoreChat.entries[7]).toEqual({ ...freshTarget.value, uid: 7 });
+        expect(runtime.getFilteredEntries()).toEqual([expect.objectContaining({ uid: 7, broken: false, uidMismatch: false })]);
+        await runtime.selectEntry(7);
+        expect(runtime.state.currentDraft.uid).toBe(7);
+    });
+
+    it('keeps non-canonical string keys distinct from numeric keys when selecting and saving', async () => {
+        const host = createMockHost({ LoreChat: { entries: {
+            '03': { uid: '03', comment: '前导零条目', content: 'old' },
+            3: { uid: 3, comment: '数字三', content: 'keep' },
+        } } });
+        const runtime = new WorldInfoEditorRuntime(host);
+        await runtime.init();
+
+        const items = runtime.getFilteredEntries();
+        expect(items.map(item => item.uid)).toEqual(expect.arrayContaining(['03', 3]));
+        expect(items.find(item => String(item.uid) === '03')).toMatchObject({ broken: false, uidMismatch: false });
+        await runtime.selectEntry('03');
+        expect(runtime.state.selectedUid).toBe('03');
+        expect(runtime.state.currentDraft.comment).toBe('前导零条目');
+
+        runtime.updateDraftField('content', 'new');
+        await runtime.saveCurrentDraft();
+        expect(host._store.LoreChat.entries['03'].content).toBe('new');
+        expect(host._store.LoreChat.entries[3].content).toBe('keep');
+    });
+});
+
+describe('WorldInfoEditorRuntime stats cache', () => {
+    it('reuses stats for unchanged book data and refreshes after mutation or world switch', async () => {
+        const host = createMockHost({
+            LoreChat: { entries: { 1: { uid: 1, comment: 'A', constant: true, content: '正文' } } },
+            LoreChar: { entries: {
+                2: { uid: 2, comment: 'B', content: '另一本一' },
+                3: { uid: 3, comment: 'C', content: '另一本二' },
+            } },
+        });
+        const runtime = new WorldInfoEditorRuntime(host);
+        await runtime.init();
+
+        const originalEntries = runtime.state.worldData.entries;
+        let traversals = 0;
+        runtime.state.worldData.entries = new Proxy(originalEntries, {
+            ownKeys(target) {
+                traversals += 1;
+                return Reflect.ownKeys(target);
+            },
+        });
+
+        expect(runtime.getStats()).toMatchObject({ total: 1, constant: 1, active: 1 });
+        const afterFirst = traversals;
+        expect(afterFirst).toBeGreaterThan(0);
+        runtime.getStats();
+        runtime.getStats();
+        expect(traversals).toBe(afterFirst);
+
+        await runtime.toggleEntryActive(1, false);
+        expect(runtime.getStats()).toMatchObject({ total: 1, constant: 1, active: 0, disabled: 1 });
+
+        await runtime.selectWorld('LoreChar');
+        expect(runtime.getStats()).toMatchObject({ total: 2, constant: 0, active: 2, disabled: 0 });
     });
 });
 

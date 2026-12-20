@@ -149,6 +149,39 @@ export function convertEntryUserPlaceholders(entry) {
 }
 
 /**
+ * 以 entries 的键作为权威 UID：规范整数键归一为数字，其余键保留原字符串。
+ */
+export function normalizeEntryKey(key) {
+    if (key === null || key === undefined || typeof key !== 'string')
+        return key;
+    const numericKey = Number(key);
+    return Number.isSafeInteger(numericKey) && String(numericKey) === key ? numericKey : key;
+}
+
+/**
+ * 条目对象的 uid 字段是否与权威键不一致；缺失 uid 时按宿主回退语义视为一致，
+ * 结构异常（非对象）由 isEditorEntry 单独处理。
+ */
+export function entryUidMismatch(entry, key) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+        return false;
+    if (!Object.hasOwn(entry, 'uid') || entry.uid === undefined)
+        return false;
+    const raw = entry.uid;
+    const normalizedKey = normalizeEntryKey(key);
+    if (typeof normalizedKey === 'number') {
+        if (typeof raw === 'number')
+            return !Number.isInteger(raw) || raw !== normalizedKey;
+        if (typeof raw === 'string' && raw.trim() !== '')
+            return !(Number.isInteger(Number(raw)) && Number(raw) === normalizedKey);
+        return true;
+    }
+    if (typeof raw !== 'string' && typeof raw !== 'number')
+        return true;
+    return String(raw) !== String(normalizedKey);
+}
+
+/**
  * 分配空闲可用 UID
  */
 export function getFreeWorldEntryUid(worldData) {

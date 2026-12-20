@@ -7,9 +7,9 @@ import { estimateTokens } from './schema.js';
 import { createDetailForm } from './detail-form.js';
 import { createDetailView } from './detail-view.js';
 import { createEntryCards } from './entry-cards.js';
+import { createListControls } from './list-controls.js';
 import { createTagEditor } from './tag-editor.js';
 import { createActionRunner } from '../../ui/run-action.js';
-import { searchField } from '../../ui/search-field.js';
 
 const SOURCE_LABELS = {
     chat: '当前聊天',
@@ -27,6 +27,8 @@ export function mountWorldInfoEditorPage(target, props) {
         zenMode: false,
         accordionOpen: false,
         listScrollTop: 0,
+        listPage: 0,
+        listWorld: null,
         formUid: null,
         formRevision: -1,
     };
@@ -128,6 +130,7 @@ export function mountWorldInfoEditorPage(target, props) {
 
     const renderTagEditor = createTagEditor({ runtime, tagRefs, scheduleScroll });
     const { renderCards } = createEntryCards({ runtime, view, target, runNavigating });
+    const listControls = createListControls({ runtime, view, target, renderCards });
     const { renderDetailHeader, renderZenOverlay, syncMobileSaveChip } = createDetailView({
         runtime, view, target, render: () => render(), runNavigating, saveManually: () => saveManually(),
     });
@@ -153,6 +156,7 @@ export function mountWorldInfoEditorPage(target, props) {
                 ? '点击立即保存'
                 : '自动保存不会改写正文；手动保存按设置转换 user 宏。';
         }
+        syncMobileSaveChip();
         const heading = target.querySelector('.wie-detail-name');
         if (heading && currentDraft) heading.textContent = currentDraft.comment || '(未命名条目)';
         const counter = target.querySelector('.wie-editor-count');
@@ -161,6 +165,8 @@ export function mountWorldInfoEditorPage(target, props) {
         if (warning) warning.classList.toggle('hidden', !error);
         const warningText = warning?.querySelector('span');
         if (warningText) warningText.textContent = error ?? '';
+        for (const action of ['retry-save', 'reread-world'])
+            warning?.querySelector(`[data-control="${action}"]`)?.toggleAttribute('hidden', !error);
         // 其它入口（还原、切换条目）改动草稿后让触发词编辑器重新对齐权威草稿；
         // 用户在触发词框内输入时不触碰 DOM，避免移动端键盘闪断。
         if (currentDraft && (runtime.state.selectedUid !== view.formUid || runtime.revision !== view.formRevision)) {
@@ -279,57 +285,6 @@ export function mountWorldInfoEditorPage(target, props) {
         );
     }
 
-    function renderSearchAndFilter() {
-        const state = runtime.state;
-        const applySearch = value => {
-            runtime.setSearchQuery(value);
-            const list = target.querySelector('.wie-card-list');
-            if (list) renderCards(list);
-            updateClear();
-        };
-        const searchInput = searchField({
-            value: state.searchQuery,
-            placeholder: '搜索标题、关键词或正文…',
-            ariaLabel: '搜索世界书条目',
-            dataset: { control: 'search' },
-            onQuery: applySearch,
-        });
-
-        const clearBtn = h('button', {
-            type: 'button',
-            className: 'wie-search-clear',
-            text: '×',
-            attrs: { 'aria-label': '清空搜索', title: '清空搜索' },
-        });
-        clearBtn.addEventListener('click', () => {
-            searchInput.value = '';
-            searchInput.dispatchEvent(new Event('input'));
-            searchInput.focus();
-        });
-        const updateClear = () => clearBtn.toggleAttribute('hidden', !searchInput.value);
-        updateClear();
-
-        const chips = [
-            ['all', '全部'],
-            ['constant', '常驻'],
-            ['active', '已启用'],
-            ['disabled', '已禁用'],
-            ['depth', '@深度'],
-            ['image', '含图片'],
-        ].map(([key, label]) => actionButton(label, () => {
-            runtime.setFilter(key);
-        }, { className: `wie-chip${state.filter === key ? ' active' : ''}` }));
-
-        return h('div', { className: 'wie-list-header' },
-            h('div', { className: 'wie-search-box' },
-                h('span', { className: 'wie-search-icon', text: '🔍', attrs: { 'aria-hidden': 'true' } }),
-                searchInput,
-                clearBtn,
-            ),
-            h('div', { className: 'wie-filter-chips' }, chips),
-        );
-    }
-
     // 手机输入法没有稳定的失焦时机：返回列表前先把未保存草稿落盘，避免静默丢失。
     async function closeDetailView() {
         if (runtime.state.dirty || runtime.state.saveStatus === 'error') {
@@ -378,29 +333,37 @@ export function mountWorldInfoEditorPage(target, props) {
     function renderErrorBar() {
         const state = runtime.state;
         const bar = h('div', { className: `wie-error-bar${state.error ? '' : ' hidden'}`, attrs: { role: 'alert' } }, h('span', { text: state.error ?? '' }));
-        if (state.error) {
-            bar.append(actionButton('重试保存', () => { void saveManually(); }, { className: 'secondary' }));
-            bar.append(actionButton('重读世界书', () => {
-                void run(async () => {
-                    // 重读只对齐磁盘事实源：不写入、也不丢弃未保存的草稿。
-                    const result = await runtime.refreshWorlds({ keepDraft: true });
-                    notices.show(result?.draftKept
-                        ? '已重新读取世界书，草稿保留但尚未写入。'
-                        : '已重新读取世界书；原条目已不存在，草稿已丢弃。', result?.draftKept ? 'success' : 'warning');
-                });
-            }, { className: 'secondary' }));
-        }
+        const retry = actionButton('重试保存', () => { void saveManually(); }, {
+            className: 'secondary', dataset: { control: 'retry-save' },
+        });
+        const reread = actionButton('重读世界书', () => {
+            void run(async () => {
+                // 重读只对齐磁盘事实源：不写入、也不丢弃未保存的草稿。
+                const result = await runtime.refreshWorlds({ keepDraft: true });
+                notices.show(result?.draftKept
+                    ? '已重新读取世界书，草稿保留但尚未写入。'
+                    : '已重新读取世界书；原条目已不存在，草稿已丢弃。', result?.draftKept ? 'success' : 'warning');
+            });
+        }, { className: 'secondary', dataset: { control: 'reread-world' } });
+        retry.hidden = !state.error;
+        reread.hidden = !state.error;
+        bar.append(retry, reread);
         return bar;
     }
 
     function render() {
         if (disposed)
             return;
-
+        listControls.cancelPendingSearch();
         // 重绘前记住列表滚动位置：从详情返回长列表时不应回到顶部。
         const previousList = target.querySelector('.wie-card-list');
         if (previousList)
             view.listScrollTop = previousList.scrollTop;
+        if (view.listWorld !== runtime.state.selectedWorld) {
+            view.listWorld = runtime.state.selectedWorld;
+            view.listPage = 0;
+            view.listScrollTop = 0;
+        }
 
         target.replaceChildren();
         const root = h('div', { className: `wie-root${view.mobileSubView === 'edit' ? ' wie-edit-view' : ''}` });
@@ -419,11 +382,9 @@ export function mountWorldInfoEditorPage(target, props) {
 
         // 左侧列表区
         const listPane = h('aside', { className: 'wie-list-pane' });
-        listPane.append(renderSearchAndFilter());
-
-        const cardList = h('div', { className: 'wie-card-list' });
-        renderCards(cardList);
-        listPane.append(cardList);
+        listPane.append(listControls.renderSearchAndFilter());
+        const { cardList, pagerElement } = listControls.renderCardList();
+        listPane.append(cardList, pagerElement);
         // fixed 定位的工作台里，滚动位置只能靠显式恢复。
         const restoreScroll = view.listScrollTop;
         if (restoreScroll > 0)
@@ -442,7 +403,7 @@ export function mountWorldInfoEditorPage(target, props) {
                 actionButton('‹ 返回列表', () => {
                     closeDetailView();
                 }, { className: 'secondary' }),
-                h('strong', { style: 'font-size: 13px;', text: `#${draft.uid} ${draft.comment || ''}` }),
+                h('strong', { style: 'font-size: 13px;', text: `#${runtime.state.selectedUid ?? draft.uid} ${draft.comment || ''}` }),
                 h('button', {
                     type: 'button',
                     className: 'wie-mobile-save',
@@ -485,6 +446,7 @@ export function mountWorldInfoEditorPage(target, props) {
 
     return () => {
         disposed = true;
+        listControls.dispose();
         notices.dispose();
         unsubscribe();
         target.classList.remove('wie-host');

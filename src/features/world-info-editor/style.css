@@ -235,6 +235,18 @@
   font-weight: 600;
 }
 
+/* 卡片列表底部的分页条：放在滚动区外，翻页时始终可见。 */
+.wie-list-pane .pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 8px;
+  border-top: 1px solid var(--ttk-border);
+  background: var(--ttk-panel);
+}
+.wie-list-pane .pager[hidden] { display: none; }
+
 /* 卡片滚动列表 */
 .wie-card-list {
   flex: 1;
