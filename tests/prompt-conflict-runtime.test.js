@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ToolkitError } from '../src/kernel/errors.js';
 import { sha256Hex } from '../src/kernel/hash.js';
 import { createStagedChange, stageChange } from '../src/features/prompt-conflict/overrides.js';
 import { PromptConflictRuntime } from '../src/features/prompt-conflict/runtime.js';
@@ -46,8 +47,11 @@ function setup(options = {}) {
             return { persisted: true, localMirror: true };
         }),
         getMountedWorldInfoEntries: vi.fn(async () => structuredClone(options.mounted ?? { globalLore: [], characterLore: [], chatLore: [], personaLore: [] })),
-        getPromptConflictPresetSources: vi.fn(async () => structuredClone(options.presetSources ?? [])),
-        expandPromptConflictSourceMacros: vi.fn(async content => String(content ?? '')),
+        getPromptConflictPresetSources: vi.fn(async () => ({
+            sources: structuredClone(options.presetSources ?? []),
+            incomplete: structuredClone(options.presetIncomplete ?? []),
+        })),
+        expandPromptConflictSourceMacrosStrict: vi.fn(async content => String(content ?? '')),
         globalGet: vi.fn(async key => {
             if (key === 'prompt-conflict-settings-v1')
                 return host.featureSettings;
@@ -184,7 +188,7 @@ describe('prompt conflict snapshot building', () => {
 
     it('expands macros before analysis and preserves raw digests for override records', async () => {
         const { runtime, host } = setup();
-        host.expandPromptConflictSourceMacros.mockImplementation(async content => String(content).replaceAll('{{user}}', '小明'));
+        host.expandPromptConflictSourceMacrosStrict.mockImplementation(async content => String(content).replaceAll('{{user}}', '小明'));
         host.getMountedWorldInfoEntries.mockResolvedValueOnce({
             globalLore: [worldEntry('Lore', 1, { content: '与 {{user}} 独处时保持简洁' })],
             characterLore: [], chatLore: [], personaLore: [],
@@ -194,6 +198,57 @@ describe('prompt conflict snapshot building', () => {
         expect(source.content).toBe('与 小明 独处时保持简洁');
         expect(source.contentDigest).toBe(await sha256Hex('与 小明 独处时保持简洁'));
         expect(source.rawContentDigest).toBe(await sha256Hex('与 {{user}} 独处时保持简洁'));
+    });
+
+    it('marks a world source unanalyzable when strict macro expansion fails and flags snapshot and report incomplete', async () => {
+        const { runtime, host, analysis, log } = setup({ presetSources: DEFAULT_PRESET });
+        host.expandPromptConflictSourceMacrosStrict.mockRejectedValueOnce(
+            new ToolkitError('PROMPT_CONFLICT_MACRO_FAILED', '世界书条目宏展开失败，无法安全检测该条目。', { reason: 'failed' }),
+        );
+        host.getMountedWorldInfoEntries.mockResolvedValueOnce({
+            globalLore: [worldEntry('Lore', 1, { content: '与 {{user}} 独处' })],
+            characterLore: [], chatLore: [], personaLore: [],
+        });
+        await runtime.refresh();
+        const world = runtime.snapshotSources().find(source => source.sourceType === 'world-info');
+        expect(world.unanalyzableReason).toBe('macro_expand_failed');
+        expect(world.content).toBe('与 {{user}} 独处');
+        expect(runtime.state.selectedSourceIds.has(world.sourceId)).toBe(false);
+        expect(runtime.state.snapshot.incomplete).toEqual([
+            { sourceType: 'world-info', reason: 'macro_expand_failed', label: '条目 1' },
+        ]);
+        expect(runtime.state.status).toContain('来源不完整');
+        expect(log.warn).toHaveBeenCalledWith('prompt_conflict.macro_expand_failed', {
+            data: expect.objectContaining({ sourceType: 'world-info', code: 'PROMPT_CONFLICT_MACRO_FAILED' }),
+        });
+        expect(JSON.stringify(log.warn.mock.calls)).not.toContain('{{user}}');
+        await runtime.runDetection();
+        expect(analysis.run).toHaveBeenCalledOnce();
+        expect(runtime.state.report.sourceIds).toHaveLength(1);
+        expect(runtime.state.report.incomplete).toEqual([{ sourceType: 'world-info', reason: 'macro_expand_failed' }]);
+    });
+
+    it('propagates preset collection incompleteness into the snapshot and report without unknown fields', async () => {
+        const { runtime, host } = setup({
+            presetSources: DEFAULT_PRESET,
+            presetIncomplete: [{ sourceType: 'preset', reason: 'prepare_failed', label: '准备失败', secret: 'not-allowed' }],
+        });
+        host.getMountedWorldInfoEntries.mockResolvedValueOnce({ globalLore: [], characterLore: [], chatLore: [], personaLore: [] });
+        await runtime.refresh();
+        expect(runtime.state.snapshot.incomplete).toEqual([
+            { sourceType: 'preset', reason: 'prepare_failed', label: '准备失败' },
+        ]);
+        expect(runtime.state.status).toContain('来源不完整');
+        await runtime.runDetection();
+        expect(runtime.state.report.incomplete).toEqual([{ sourceType: 'preset', reason: 'prepare_failed' }]);
+    });
+
+    it('rejects a malformed preset collection result instead of fabricating an empty complete snapshot', async () => {
+        const { runtime, host } = setup();
+        host.getPromptConflictPresetSources.mockResolvedValueOnce({ incomplete: [] });
+        await runtime.refresh();
+        expect(runtime.state.snapshot).toBeNull();
+        expect(runtime.state.error).toContain('预设来源收集结果结构无效');
     });
 
     it('keeps prior selection only for still-analyzable sources', async () => {

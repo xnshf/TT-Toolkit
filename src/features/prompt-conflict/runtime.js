@@ -270,17 +270,20 @@ export class PromptConflictRuntime {
             const identity = await this.host.getCurrentChatIdentity();
             await this.loadFeatureSettings();
             this.metadataRecords = await this.readChatMetadataRecords();
-            const sources = await collectSources(this.host, this.metadataRecords);
+            const collected = await collectSources(this.host, this.metadataRecords, this.log);
+            const sources = collected.sources;
+            const incomplete = Array.isArray(collected.incomplete) ? collected.incomplete : [];
             applyPreviousSelection(sources, previous);
             const fingerprint = await computeSnapshotFingerprint(sources);
-            this.mutable.snapshot = { fingerprint, identity, sources };
+            this.mutable.snapshot = { fingerprint, identity, sources, incomplete };
             this.mutable.selectedSourceIds = new Set(sources.filter(source => source.enabledForDetection).map(source => source.sourceId));
             this.mutable.chatIdentity = identity;
             this.mutable.reportStale = this.computeReportStale();
             this.mutable.phase = 'idle';
             const counts = summarizeSources(sources);
-            this.mutable.status = `已读取当前聊天来源：可检测 ${counts.analyzable}、已屏蔽 ${counts.suppressed}、无法静态检测 ${counts.unsupported}。`;
-            this.log?.debug('snapshot.refreshed', { data: { sourceCount: sources.length, ...counts } });
+            const incompleteNote = incomplete.length ? `；来源不完整 ${incomplete.length} 项，报告可能不完整` : '';
+            this.mutable.status = `已读取当前聊天来源：可检测 ${counts.analyzable}、已屏蔽 ${counts.suppressed}、无法静态检测 ${counts.unsupported}${incompleteNote}。`;
+            this.log?.debug('snapshot.refreshed', { data: { sourceCount: sources.length, incompleteCount: incomplete.length, ...counts } });
         }
         catch (error) {
             this.mutable.phase = 'idle';
@@ -426,6 +429,7 @@ export class PromptConflictRuntime {
                 throw new ToolkitError('PROMPT_CONFLICT_CANCELLED', '检测已取消。');
             if (current.stableId !== snapshot.identity.stableId)
                 throw new ToolkitError('CHAT_CHANGED', '检测完成前聊天已变化，已丢弃本次结果。');
+            const snapshotIncomplete = Array.isArray(snapshot.incomplete) ? snapshot.incomplete : [];
             const report = {
                 reportId: runId,
                 snapshotFingerprint: snapshot.fingerprint,
@@ -437,6 +441,7 @@ export class PromptConflictRuntime {
                 calls: result.calls,
                 directives: result.directives,
                 conflicts: result.conflicts,
+                incomplete: snapshotIncomplete.map(item => ({ sourceType: item.sourceType, reason: item.reason })),
                 counts: { high: 0, medium: 0, low: 0 },
             };
             for (const conflict of result.conflicts)
@@ -451,6 +456,7 @@ export class PromptConflictRuntime {
                     callCount: result.calls,
                     directiveCount: result.directives.length,
                     conflictCount: result.conflicts.length,
+                    incompleteCount: report.incomplete.length,
                     severityCounts: report.counts,
                 },
             });

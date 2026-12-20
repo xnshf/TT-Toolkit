@@ -1,6 +1,6 @@
 import { actionButton, callout, h } from '../../ui/dom.js';
 import { searchField } from '../../ui/search-field.js';
-import { isAnalyzable } from './sources.js';
+import { isAnalyzable, isUnsupported } from './sources.js';
 
 const SOURCE_TYPE_LABELS = { preset: '预设', 'world-info': '世界书' };
 const POSITION_LABELS = { 0: '相对', 1: '绝对', 2: '附加' };
@@ -20,6 +20,20 @@ const LORE_LIST_LABELS = {
     chatLore: '聊天',
     personaLore: 'Persona',
 };
+const INCOMPLETE_REASON_LABELS = {
+    prepare_failed: '预设条目准备失败',
+    trigger_failed: '无法判断预设条目是否参与普通生成',
+    macro_expand_failed: '世界书条目宏展开失败',
+};
+
+export function incompleteSummary(items) {
+    const counts = new Map();
+    for (const item of items ?? []) {
+        const label = INCOMPLETE_REASON_LABELS[item?.reason] ?? '未知来源异常';
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    return [...counts.entries()].map(([label, count]) => `${label} ${count} 项`).join('、');
+}
 
 export function sourceLabel(source) {
     if (source.sourceType === 'world-info')
@@ -75,10 +89,14 @@ export function createConflictViews({ runtime, view, render }) {
                     : null,
             ),
         );
-        return h('article', { className: `pc-source${source.suppressedForCurrentChat ? ' suppressed' : ''}${source.dynamic ? ' dynamic' : ''}` },
+        const unsupported = Boolean(source.dynamic || source.unanalyzableReason);
+        const note = source.unanalyzableReason === 'macro_expand_failed'
+            ? '宏展开失败，无法安全检测；仍可直接对整个条目设置当前聊天屏蔽。'
+            : source.dynamic ? '包含动态模板，无法静态检测；仍可直接对整个条目设置当前聊天屏蔽。' : null;
+        return h('article', { className: `pc-source${source.suppressedForCurrentChat ? ' suppressed' : ''}${unsupported ? ' dynamic' : ''}` },
             heading,
             expanded ? h('pre', { className: 'pc-source-content', text: source.content }) : null,
-            source.dynamic ? h('div', { className: 'pc-source-note', text: '包含动态模板，无法静态检测；仍可直接对整个条目设置当前聊天屏蔽。' }) : null,
+            note ? h('div', { className: 'pc-source-note', text: note }) : null,
         );
     }
 
@@ -95,13 +113,13 @@ export function createConflictViews({ runtime, view, render }) {
                 key: 'preset',
                 title: '预设提示词',
                 hint: '当前 Chat Completions 预设中已启用、非 marker、非空且参与普通生成的项目。',
-                sources: sources.filter(source => source.sourceType === 'preset' && !source.dynamic && matches(source)),
+                sources: sources.filter(source => source.sourceType === 'preset' && !source.dynamic && !source.unanalyzableReason && matches(source)),
             },
             {
                 key: 'world',
                 title: '生效的常驻世界书',
                 hint: '当前挂载世界书中启用且常驻的条目。',
-                sources: sources.filter(source => source.sourceType === 'world-info' && !source.suppressedForCurrentChat && !source.dynamic && matches(source)),
+                sources: sources.filter(source => source.sourceType === 'world-info' && !source.suppressedForCurrentChat && !source.dynamic && !source.unanalyzableReason && matches(source)),
             },
             {
                 key: 'suppressed',
@@ -112,8 +130,8 @@ export function createConflictViews({ runtime, view, render }) {
             {
                 key: 'unsupported',
                 title: '无法静态检测',
-                hint: '包含 EJS 或 ST-Prompt-Template 动态内容，不会被发送给检测模型。',
-                sources: sources.filter(source => source.dynamic && !source.suppressedForCurrentChat && matches(source)),
+                hint: '包含 EJS / ST-Prompt-Template 动态内容或宏展开失败，不会被发送给检测模型。',
+                sources: sources.filter(source => isUnsupported(source) && matches(source)),
             },
         ];
         const search = searchField({
@@ -241,6 +259,9 @@ export function createConflictViews({ runtime, view, render }) {
             section.append(h('p', { className: 'empty-state', text: '还没有检测结果。请先调整检测范围并开始检测。' }));
             return section;
         }
+        const incomplete = Array.isArray(report.incomplete) ? report.incomplete : [];
+        if (incomplete.length)
+            section.append(callout(`来源不完整：本次检测有 ${incomplete.length} 个来源无法解析（${incompleteSummary(incomplete)}）；报告可能漏报或多报，不能视为完整检测。`, 'warning'));
         const counts = report.counts;
         const conflicts = report.conflicts.filter(conflict =>
             (view.severityFilter === 'all' || conflict.severity === view.severityFilter)

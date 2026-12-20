@@ -196,6 +196,24 @@ describe('prompt conflict page shell', () => {
         expect(mock.stageRestore).toHaveBeenCalledWith('wi:lore:1');
     });
 
+    it('lists macro expansion failures as unsupported with whole-entry suppression available', () => {
+        const { target, mock } = mount({
+            state: {
+                snapshot: {
+                    fingerprint: 'e'.repeat(64),
+                    sources: [source(), worldSource({ unanalyzableReason: 'macro_expand_failed', enabledForDetection: false })],
+                },
+                selectedSourceIds: new Set(['preset:main']),
+            },
+        });
+        expect(target.textContent).toContain('可检测 1 · 已屏蔽 0 · 不支持 1');
+        const titles = [...target.querySelectorAll('.pc-group-title')].map(item => item.textContent);
+        expect(titles).toContain('无法静态检测 1');
+        expect(target.textContent).toContain('宏展开失败');
+        clickByText(target, '暂存屏蔽');
+        expect(mock.stageSuppress).toHaveBeenCalledWith('wi:lore:1');
+    });
+
     it('search matches name and full text and the source filter narrows the list', () => {
         const { target } = mount();
         const search = target.querySelector('.pc-search');
@@ -279,6 +297,38 @@ describe('prompt conflict page results and staging', () => {
         const suppress = [...target.querySelectorAll('button')].find(button => button.textContent?.startsWith('暂存屏蔽'));
         expect(suppress).not.toBeUndefined();
         expect(suppress.disabled).toBe(true);
+    });
+
+    it('shows an incomplete-source warning at the top of the report', () => {
+        const { target } = mount({
+            state: {
+                report: report({
+                    incomplete: [
+                        { sourceType: 'preset', reason: 'prepare_failed' },
+                        { sourceType: 'world-info', reason: 'macro_expand_failed' },
+                    ],
+                }),
+            },
+        });
+        const results = target.querySelector('.pc-results');
+        expect(results.firstElementChild?.textContent).toContain('来源不完整');
+        expect(results.textContent).toContain('预设条目准备失败 1 项');
+        expect(results.textContent).toContain('世界书条目宏展开失败 1 项');
+        expect(results.textContent).toContain('报告可能漏报或多报');
+    });
+
+    it('shows an incomplete-source warning at the page top when the current snapshot is incomplete', () => {
+        const { target } = mount({
+            state: {
+                snapshot: {
+                    fingerprint: 'e'.repeat(64),
+                    sources: [source()],
+                    incomplete: [{ sourceType: 'world-info', reason: 'macro_expand_failed', label: '条目' }],
+                },
+            },
+        });
+        expect(target.textContent).toContain('来源不完整');
+        expect(target.textContent).toContain('世界书条目宏展开失败 1 项');
     });
 
     it('filters conflicts by severity and category', () => {
@@ -383,6 +433,30 @@ describe('prompt conflict page states', () => {
         const { target } = mount({ state: { selectedSourceIds: new Set() } });
         const start = [...target.querySelectorAll('button')].find(button => button.textContent === '开始检测');
         expect(start.disabled).toBe(true);
+    });
+
+    it('creates and mounts the confirm dialog in the workbench document', async () => {
+        const workbench = document.implementation.createHTMLDocument('workbench');
+        const target = workbench.createElement('div');
+        workbench.body.append(target);
+        const mock = runtime({
+            state: {
+                stagedChanges: new Map([
+                    ['wi:lore:1', { sourceId: 'wi:lore:1', worldDigest: 'b'.repeat(64), uid: 1, contentDigest: 'd'.repeat(64), action: 'suppress', dynamic: false }],
+                ]),
+                snapshot: { fingerprint: 'e'.repeat(64), sources: [worldSource()] },
+                selectedSourceIds: new Set(),
+            },
+        });
+        const dispose = mountPromptConflictPage(target, { runtime: mock, enabled: true, setEnabled: vi.fn() });
+        mounted.push({ target, mock, dispose });
+        const dialog = workbench.querySelector('.pc-dialog');
+        expect(dialog).not.toBeNull();
+        expect(dialog.ownerDocument).toBe(workbench);
+        expect(document.querySelector('.pc-dialog')).toBeNull();
+        clickByText(target, '检查并应用');
+        await vi.waitFor(() => expect(dialog.open).toBe(true));
+        expect(workbench.querySelector('.pc-dialog')).toBe(dialog);
     });
 
     it('cleans up the dialog when unmounted', () => {

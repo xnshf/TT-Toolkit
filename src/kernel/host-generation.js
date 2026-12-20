@@ -204,22 +204,46 @@ export const generationMethods = {
         }
         return true;
     },
-    macroProcess(content) {
+    macroProcess(content, { strict = false } = {}) {
         const text = String(content ?? '');
         if (!text)
             return '';
         const substitute = this.scriptModule?.substituteParams;
-        if (typeof substitute !== 'function')
+        if (typeof substitute !== 'function') {
+            if (strict) {
+                throw new ToolkitError('PROMPT_CONFLICT_MACRO_FAILED', '宿主宏展开接口不可用，无法安全检测该世界书条目。', {
+                    reason: 'unavailable',
+                });
+            }
             return text;
+        }
         try {
             const result = substitute(text);
+            if (strict && typeof result !== 'string') {
+                throw new ToolkitError('PROMPT_CONFLICT_MACRO_FAILED', '世界书条目宏展开结果无效，无法安全检测该条目。', {
+                    reason: 'invalid-result',
+                    actualType: valueType(result),
+                });
+            }
             return String(result ?? text);
         }
         catch (error) {
+            if (strict) {
+                if (error instanceof ToolkitError && error.code === 'PROMPT_CONFLICT_MACRO_FAILED')
+                    throw error;
+                throw new ToolkitError('PROMPT_CONFLICT_MACRO_FAILED', '世界书条目宏展开失败，无法安全检测该条目。', {
+                    reason: 'failed',
+                    kind: error instanceof Error ? error.name : typeof error,
+                });
+            }
             this.log?.warn('host.macro_process_failed', {
                 data: { kind: error instanceof Error ? error.name : typeof error },
             });
             return text;
         }
+    },
+    // 冲突检测不能把失败后的未展开原文当作有效来源：严格版本失败即抛错，由调用方标记来源不可分析。
+    async expandPromptConflictSourceMacrosStrict(content) {
+        return this.macroProcess(content, { strict: true });
     }
 };

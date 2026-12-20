@@ -38,9 +38,13 @@ export function isConstantWorldInfoEntry(entry) {
     return entry?.disable !== true && entry?.constant === true;
 }
 
-// 可静态检测：未被当前聊天屏蔽，且不含 EJS / ST-Prompt-Template 动态内容。
+// 可静态检测：未被当前聊天屏蔽、不含 EJS / ST-Prompt-Template 动态内容，且宏展开成功。
 export function isAnalyzable(source) {
-    return !source.suppressedForCurrentChat && !source.dynamic;
+    return !source.suppressedForCurrentChat && !source.dynamic && !source.unanalyzableReason;
+}
+
+export function isUnsupported(source) {
+    return !source.suppressedForCurrentChat && Boolean(source.dynamic || source.unanalyzableReason);
 }
 
 export function uidKey(uid) {
@@ -58,6 +62,7 @@ export async function computeSnapshotFingerprint(sources) {
             source.contentDigest,
             source.enabledForDetection,
             source.suppressedForCurrentChat,
+            source.unanalyzableReason ?? '',
         ]);
     return sha256Hex(JSON.stringify(rows));
 }

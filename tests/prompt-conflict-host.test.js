@@ -60,9 +60,10 @@ describe('prompt conflict preset source collection', () => {
     it('collects only enabled, non-marker, non-empty prompts that trigger for normal generation', async () => {
         const host = makeHost();
         host.openAiModule = { promptManager: promptManager() };
-        const sources = await host.getPromptConflictPresetSources();
-        expect(sources).toHaveLength(1);
-        expect(sources[0]).toMatchObject({
+        const result = await host.getPromptConflictPresetSources();
+        expect(result.incomplete).toEqual([]);
+        expect(result.sources).toHaveLength(1);
+        expect(result.sources[0]).toMatchObject({
             identifier: 'main',
             label: 'Main',
             role: 'system',
@@ -70,6 +71,42 @@ describe('prompt conflict preset source collection', () => {
             order: 100,
             content: '你是 Alice。',
         });
+    });
+
+    it('reports incomplete prompts instead of silently dropping prepare failures or guessing trigger failures', async () => {
+        const host = makeHost();
+        const manager = promptManager();
+        const prompts = {
+            prepareFail: { identifier: 'prepareFail', name: 'Prepare Fail', content: '正文-A' },
+            triggerFail: { identifier: 'triggerFail', name: 'Trigger Fail', content: '正文-B' },
+            good: { identifier: 'good', name: 'Good', content: '正文-C' },
+        };
+        manager.getPromptOrderForCharacter = () => [
+            { identifier: 'prepareFail', enabled: true },
+            { identifier: 'triggerFail', enabled: true },
+            { identifier: 'good', enabled: true },
+        ];
+        manager.getPromptById = identifier => prompts[identifier];
+        manager.preparePrompt = prompt => {
+            if (prompt.identifier === 'prepareFail')
+                throw new Error('secret prepare detail');
+            return { content: prompt.content };
+        };
+        manager.shouldTrigger = prompt => {
+            if (prompt.identifier === 'triggerFail')
+                throw new Error('secret trigger detail');
+            return true;
+        };
+        host.openAiModule = { promptManager: manager };
+        const result = await host.getPromptConflictPresetSources();
+        expect(result.sources).toEqual([expect.objectContaining({ identifier: 'good', content: '正文-C' })]);
+        expect(result.incomplete).toEqual([
+            { sourceType: 'preset', reason: 'prepare_failed', label: 'Prepare Fail' },
+            { sourceType: 'preset', reason: 'trigger_failed', label: 'Trigger Fail' },
+        ]);
+        expect(host.log.warn).toHaveBeenCalledWith('prompt_conflict.prepare_failed', { data: { kind: 'Error' } });
+        expect(host.log.warn).toHaveBeenCalledWith('prompt_conflict.trigger_failed', { data: { kind: 'Error' } });
+        expect(JSON.stringify(host.log.warn.mock.calls)).not.toContain('secret');
     });
 
     it('fails fast when the live prompt manager is unavailable or missing methods', async () => {
@@ -87,6 +124,30 @@ describe('prompt conflict preset source collection', () => {
         expect(await host.openAiPromptManager()).toBe(loaded.promptManager);
         expect(await host.openAiPromptManager()).toBe(loaded.promptManager);
         expect(host.dynamicImport).toHaveBeenCalledOnce();
+    });
+});
+
+describe('prompt conflict strict macro expansion', () => {
+    it('expands strictly and rejects instead of falling back to raw text on failure', async () => {
+        const host = makeHost();
+        await expect(host.expandPromptConflictSourceMacrosStrict('与 {{user}} 独处')).resolves.toBe('与 小明 独处');
+        await expect(host.expandPromptConflictSourceMacrosStrict('')).resolves.toBe('');
+        host.scriptModule = {};
+        await expect(host.expandPromptConflictSourceMacrosStrict('与 {{user}} 独处')).rejects.toMatchObject({
+            code: 'PROMPT_CONFLICT_MACRO_FAILED',
+            context: { reason: 'unavailable' },
+        });
+        host.scriptModule = { substituteParams: () => { throw new Error('bad macro'); } };
+        await expect(host.expandPromptConflictSourceMacrosStrict('与 {{user}} 独处')).rejects.toMatchObject({
+            code: 'PROMPT_CONFLICT_MACRO_FAILED',
+            context: { reason: 'failed', kind: 'Error' },
+        });
+        host.scriptModule = { substituteParams: () => ({ text: 'bad' }) };
+        await expect(host.expandPromptConflictSourceMacrosStrict('与 {{user}} 独处')).rejects.toMatchObject({
+            code: 'PROMPT_CONFLICT_MACRO_FAILED',
+            context: { reason: 'invalid-result', actualType: 'object' },
+        });
+        expect(host.log.warn).not.toHaveBeenCalled();
     });
 });
 

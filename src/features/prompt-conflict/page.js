@@ -1,7 +1,7 @@
 import { actionButton, callout, featureHeader, h } from '../../ui/dom.js';
 import { captureFocus, restoreFocus } from '../../ui/focus-keep.js';
-import { estimateModelCallCount, isAnalyzable } from './sources.js';
-import { changeLabel, createConflictViews } from './views.js';
+import { estimateModelCallCount, isAnalyzable, isUnsupported } from './sources.js';
+import { changeLabel, createConflictViews, incompleteSummary } from './views.js';
 
 export function mountPromptConflictPage(target, props) {
     const runtime = props.runtime;
@@ -18,7 +18,8 @@ export function mountPromptConflictPage(target, props) {
     };
     let disposed = false;
 
-    const dialog = document.createElement('dialog');
+    const ownerDocument = target.ownerDocument;
+    const dialog = ownerDocument.createElement('dialog');
     dialog.className = 'pc-dialog';
     dialog.addEventListener('close', () => {
         view.dialogOpen = false;
@@ -26,7 +27,7 @@ export function mountPromptConflictPage(target, props) {
         view.trigger?.focus();
         render();
     });
-    document.body.append(dialog);
+    ownerDocument.body.append(dialog);
 
     const { rangeTab, resultsTab } = createConflictViews({ runtime, view, render });
 
@@ -63,7 +64,7 @@ export function mountPromptConflictPage(target, props) {
         return {
             analyzable: sources.filter(isAnalyzable).length,
             suppressed: sources.filter(source => source.suppressedForCurrentChat).length,
-            unsupported: sources.filter(source => source.dynamic && !source.suppressedForCurrentChat).length,
+            unsupported: sources.filter(isUnsupported).length,
         };
     }
 
@@ -188,6 +189,9 @@ export function mountPromptConflictPage(target, props) {
             root.append(callout('功能未启用；页面仍可配置检测范围，但不会在生成时过滤世界书条目。', 'warning'));
         if (state.presetError)
             root.append(callout(`模型预设读取失败：${state.presetError}`, 'warning'));
+        const incomplete = Array.isArray(state.snapshot?.incomplete) ? state.snapshot.incomplete : [];
+        if (incomplete.length)
+            root.append(callout(`来源不完整：${incompleteSummary(incomplete)}。报告可能漏报或多报，请先检查宿主预设或世界书后重新读取。`, 'warning'));
         if (state.metadataError)
             root.append(callout(`聊天屏蔽数据读取失败：${state.metadataError}。在修复前不会应用屏蔽。`, 'danger'),
                 h('div', { className: 'actions' },

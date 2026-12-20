@@ -35,12 +35,14 @@ export const promptMethods = {
         if (!Array.isArray(promptOrder))
             throw new ToolkitError('HOST_EXPORT_MISSING', 'TauriTavern PromptManager 返回了非法 prompt order。');
         const sources = [];
+        const incomplete = [];
         for (const entry of promptOrder) {
             const identifier = entry?.identifier;
             const enabled = entry?.enabled === true;
             const prompt = enabled ? promptManager.getPromptById(identifier) : null;
             if (!prompt || prompt.marker === true)
                 continue;
+            const label = String(prompt.name || prompt.identifier || identifier || '');
             let prepared;
             try {
                 prepared = promptManager.preparePrompt(prompt);
@@ -49,30 +51,35 @@ export const promptMethods = {
                 this.log?.warn('prompt_conflict.prepare_failed', {
                     data: { kind: error instanceof Error ? error.name : typeof error },
                 });
+                incomplete.push({ sourceType: 'preset', reason: 'prepare_failed', label });
                 continue;
             }
             const content = String(prepared?.content ?? '');
             if (!content.trim())
                 continue;
-            let trigger = true;
+            let trigger;
             try {
                 trigger = promptManager.shouldTrigger(prompt, 'normal');
             }
-            catch {
-                trigger = true;
+            catch (error) {
+                this.log?.warn('prompt_conflict.trigger_failed', {
+                    data: { kind: error instanceof Error ? error.name : typeof error },
+                });
+                incomplete.push({ sourceType: 'preset', reason: 'trigger_failed', label });
+                continue;
             }
             if (!trigger)
                 continue;
             sources.push({
                 identifier: String(identifier ?? ''),
-                label: String(prompt.name || prompt.identifier || identifier || ''),
+                label,
                 role: String(prompt.role ?? 'system'),
                 position: Number(prompt.injection_position ?? prompt.position ?? 0),
                 order: Number(prompt.injection_order ?? 0),
                 content,
             });
         }
-        return sources;
+        return { sources, incomplete };
     },
     subscribePromptConflictSourceInvalidation(listener) {
         if (typeof listener !== 'function')
