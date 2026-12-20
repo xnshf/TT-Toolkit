@@ -290,4 +290,38 @@ describe('world info config storage fallback and safe whole-book writes', () => 
         expect(host.saveWorldInfo).not.toHaveBeenCalled();
         expect(host.storeDeleteJson).not.toHaveBeenCalled();
     });
+
+    it.each([
+        ['extensions null', { entries: book().entries, extensions: null }],
+        ['extensions array', { entries: book().entries, extensions: [] }],
+        ['extensions string', { entries: book().entries, extensions: 'broken' }],
+        ['toolkit null', { entries: book().entries, extensions: { other: { keep: true }, 'tt-toolkit': null } }],
+        ['toolkit array', { entries: book().entries, extensions: { other: { keep: true }, 'tt-toolkit': [] } }],
+        ['toolkit string', { entries: book().entries, extensions: { other: { keep: true }, 'tt-toolkit': 'broken' } }],
+    ])('resets damaged extensions without relying on load: %s', async (_label, data) => {
+        const { host, values, read } = storageHost(data);
+        const key = await worldInfoFallbackKey('Lore');
+        values.set(`world-info-ai/${key}`, config());
+        const store = new WorldInfoAiConfigStore(host);
+        await expect(store.load('Lore')).rejects.toMatchObject({ code: 'INVALID_SCHEMA' });
+        const result = await store.reset('Lore', data);
+        expect(result).toMatchObject({ config: createDefaultWorldInfoAiConfig(), backend: 'default' });
+        expect(readEmbeddedWorldInfoAiConfig(read())).toBeUndefined();
+        expect(read().entries).toEqual(data.entries);
+        if (data.extensions && typeof data.extensions === 'object' && !Array.isArray(data.extensions))
+            expect(read().extensions.other).toEqual({ keep: true });
+        expect(values.has(`world-info-ai/${key}`)).toBe(false);
+        await expect(store.load('Lore')).resolves.toMatchObject({ config: createDefaultWorldInfoAiConfig(), backend: 'default' });
+    });
+
+    it('returns default config after reset even if the post-write readback fails', async () => {
+        const data = { entries: book().entries, extensions: null };
+        const { host, read } = storageHost(data);
+        host.loadWorldInfoFresh.mockResolvedValueOnce(structuredClone(data));
+        host.loadWorldInfoFresh.mockRejectedValueOnce(new Error('transport failure'));
+        const result = await new WorldInfoAiConfigStore(host).reset('Lore', data);
+        expect(result).toMatchObject({ config: createDefaultWorldInfoAiConfig(), backend: 'default' });
+        expect(host.saveWorldInfo).toHaveBeenCalledOnce();
+        expect(read().extensions).toBeUndefined();
+    });
 });

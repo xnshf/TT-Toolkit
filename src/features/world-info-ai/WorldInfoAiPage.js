@@ -3,6 +3,7 @@ import { searchField } from '../../ui/search-field.js';
 import { captureFocus, restoreFocus } from '../../ui/focus-keep.js';
 import { confirmDanger } from '../../ui/confirm.js';
 import { unsavedChangesGuard } from '../../ui/leave-guard.js';
+import { decisionOutboundSummary, enabledMountedWorldNames } from './outbound.js';
 import {
     detectPromptTemplateEntry, isAiModeEligible, parseConfigExchange,
     parseWorldInfoAiConfig, parseWorldInfoAiFeatureSettings, worldInfoTriggerType,
@@ -165,6 +166,11 @@ export function mountWorldInfoAiPage(target, props) {
     async function saveConfig() {
         requireCurrentWorld();
         const config = validateEntries();
+        const world = view.draftWorld;
+        if (config.enabled && !await confirm({ title: `启用“${world}”的自动决策并外发内容？`,
+            message: `保存后该书接管为启用；总开关开启时，${decisionOutboundSummary(runtime.state)} 当前草稿中的接管条件与阈值会一并保存。`,
+            confirmLabel: '确认保存并启用', confirmClass: 'primary' })) return;
+        if (disposed) return; requireCurrentWorld();
         const submitted = snapshot(view.draft);
         await commit(async () => {
             await runtime.saveConfig(clone(config));
@@ -451,15 +457,19 @@ export function mountWorldInfoAiPage(target, props) {
         const roundScroll = target.querySelector('.world-ai-round-list')?.scrollTop ?? 0;
         const pageScroll = target.parentElement?.scrollTop;
         const master = control('input', 'master', { type: 'checkbox', checked: view.enabled, disabled: locked() });
-        master.addEventListener('change', () => { const next = master.checked; void run(() => commit(async () => { await props.setEnabled(next); view.enabled = next; notice(next ? '决策激活已启用。' : '决策激活已暂停。'); })); });
+        master.addEventListener('change', () => {
+            const next = master.checked;
+            void run(async () => {
+                const books = enabledMountedWorldNames(runtime.state);
+                if (next && books.length && !await confirm({ title: '开启自动决策并外发内容？',
+                    message: `开启后，${decisionOutboundSummary(runtime.state)} 当前启用接管的挂载世界书：${books.join('、')}。`,
+                    confirmLabel: '确认开启', confirmClass: 'primary' })) return;
+                if (disposed) return; await commit(async () => { await props.setEnabled(next); view.enabled = next; notice(next ? '决策激活已启用。' : '决策激活已暂停。'); });
+            });
+        });
         const root = h('section', { className: 'feature-page world-ai-page' },
-            featureHeader({
-                eyebrow: '世界书',
-                title: '决策激活',
-                description: '使用 Jev / System One 兼容模型判断接管条件的概率；不改写世界书正文。',
-                toggle: { input: master },
-            }),
-            !view.enabled ? callout('功能已暂停：生成时不会请求决策模型；仍可编辑配置，手动测试需单独确认。') : null,
+            featureHeader({ eyebrow: '世界书', title: '决策激活', description: '使用 Jev / System One 兼容模型判断接管条件的概率；不改写世界书正文。', toggle: { input: master } }),
+            !view.enabled ? callout('功能已暂停：生成时不会请求决策模型；仍可编辑配置，手动测试需单独确认。') : callout(`自动决策已启用：${decisionOutboundSummary(runtime.state)} 关闭总开关或暂停该书接管可停止自动请求。`, 'info'),
             runtime.state.warning ? callout(runtime.state.warning, 'warning') : null,
             runtime.state.error ? callout(runtime.state.error, 'warning') : null,
             view.stale ? callout('世界书已被其它操作修改，当前草稿未写入。请点击“重读当前世界书”重新载入并核对。', 'warning') : null,
@@ -470,10 +480,7 @@ export function mountWorldInfoAiPage(target, props) {
         );
         target.replaceChildren(root);
         for (const details of target.querySelectorAll('details')) details.open = openDetails.has(details.dataset.detail);
-        const scroller = target.querySelector('.world-ai-entries');
-        if (scroller) scroller.scrollTop = entryScroll;
-        const roundScroller = target.querySelector('.world-ai-round-list');
-        if (roundScroller) roundScroller.scrollTop = roundScroll;
+        for (const [selector, top] of [['.world-ai-entries', entryScroll], ['.world-ai-round-list', roundScroll]]) { const node = target.querySelector(selector); if (node) node.scrollTop = top; }
         if (restoreFocus(target, snapshot)) pendingFocus = null;
         if (pageScroll !== undefined) target.parentElement.scrollTop = pageScroll;
     }

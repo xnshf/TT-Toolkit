@@ -1,8 +1,8 @@
 import { ToolkitError } from '../../kernel/errors.js';
 import { sha256Hex } from '../../kernel/hash.js';
 import { sameJsonValue } from '../../kernel/snapshot.js';
-import { embedWorldInfoAiConfig, parseWorldInfoAiConfig, readEmbeddedWorldInfoAiConfig,
-    WORLD_INFO_EXTENSION_KEY, WORLD_INFO_ROUTER_FIELD } from './schema.js';
+import { createDefaultWorldInfoAiConfig, embedWorldInfoAiConfig, parseWorldInfoAiConfig,
+    readEmbeddedWorldInfoAiConfig, WORLD_INFO_EXTENSION_KEY, WORLD_INFO_ROUTER_FIELD } from './schema.js';
 
 const TABLE = 'world-info-ai';
 function legacyKey(name) {
@@ -74,15 +74,44 @@ export class WorldInfoAiConfigStore {
     async reset(name, worldData = null) {
         const data = await this.assertUnchanged(name, worldData);
         const next = structuredClone(data);
-        const toolkit = next.extensions?.[WORLD_INFO_EXTENSION_KEY];
-        if (toolkit && typeof toolkit === 'object' && !Array.isArray(toolkit) && Object.hasOwn(toolkit, WORLD_INFO_ROUTER_FIELD)) {
-            delete toolkit[WORLD_INFO_ROUTER_FIELD];
-            await this.host.saveWorldInfo(name, next);
-            const fresh = await this.host.loadWorldInfoFresh(name);
-            if (readEmbeddedWorldInfoAiConfig(fresh) !== undefined)
-                throw new ToolkitError('WORLD_INFO_RESET_FAILED', '世界书决策配置未能清除，请重新读取并重试。');
+        let changed = false;
+        if (next.extensions !== undefined) {
+            if (!next.extensions || typeof next.extensions !== 'object' || Array.isArray(next.extensions)) {
+                delete next.extensions;
+                changed = true;
+            }
+            else if (Object.hasOwn(next.extensions, WORLD_INFO_EXTENSION_KEY)) {
+                const toolkit = next.extensions[WORLD_INFO_EXTENSION_KEY];
+                if (!toolkit || typeof toolkit !== 'object' || Array.isArray(toolkit)) {
+                    delete next.extensions[WORLD_INFO_EXTENSION_KEY];
+                    changed = true;
+                }
+                else if (Object.hasOwn(toolkit, WORLD_INFO_ROUTER_FIELD)) {
+                    delete toolkit[WORLD_INFO_ROUTER_FIELD];
+                    changed = true;
+                }
+            }
         }
+        const fallback = { data: next, config: createDefaultWorldInfoAiConfig(), backend: 'default' };
+        if (!changed) {
+            await this.cleanup(name);
+            return fallback;
+        }
+        await this.host.saveWorldInfo(name, next);
+        // The book no longer carries our config; never leave an authoritative fallback behind.
         await this.cleanup(name);
-        return this.load(name);
+        let fresh;
+        try { fresh = await this.host.loadWorldInfoFresh(name); }
+        catch { return fallback; }
+        if (!fresh || !fresh.entries || typeof fresh.entries !== 'object' || Array.isArray(fresh.entries))
+            return fallback;
+        let embedded;
+        try { embedded = readEmbeddedWorldInfoAiConfig(fresh); }
+        catch {
+            throw new ToolkitError('WORLD_INFO_RESET_FAILED', '世界书决策配置结构仍损坏，请重新读取后重试；若宿主拒绝写入，需手动修复世界书 JSON。');
+        }
+        if (embedded !== undefined)
+            throw new ToolkitError('WORLD_INFO_RESET_FAILED', '世界书决策配置未能清除，请重新读取并重试；若宿主拒绝写入，需手动修复世界书 JSON。');
+        return { ...fallback, data: fresh };
     }
 }

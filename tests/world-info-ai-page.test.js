@@ -56,11 +56,11 @@ function makeRuntime() {
     };
 }
 const disposers = [];
-async function mount(runtime = makeRuntime()) {
+async function mount(runtime = makeRuntime(), { enabled = true } = {}) {
     const target = document.createElement('div');
     document.body.append(target);
     const setEnabled = vi.fn(async () => undefined);
-    disposers.push(mountWorldInfoAiPage(target, { runtime, enabled: true, setEnabled }));
+    disposers.push(mountWorldInfoAiPage(target, { runtime, enabled, setEnabled }));
     await vi.waitFor(() => expect(target.textContent).toContain('Rain'));
     await Promise.resolve();
     return { target, runtime, setEnabled };
@@ -341,6 +341,68 @@ describe('decision activation management', () => {
         await vi.waitFor(() => expect(runtime.resetConfig).toHaveBeenCalledOnce());
         expect(target.textContent).toContain('Rain');
         expect(runtime.saveConfig).not.toHaveBeenCalled();
+    });
+
+    it('confirms before enabling automatic decisions when a mounted book is taking over', async () => {
+        const runtime = makeRuntime();
+        const { target, setEnabled } = await mount(runtime, { enabled: false });
+        expect(target.textContent).toContain('功能已暂停');
+        expect(target.textContent).not.toContain('自动决策已启用');
+        vi.mocked(confirmDanger).mockResolvedValueOnce(false);
+        check(target, 'master');
+        await vi.waitFor(() => expect(confirmDanger).toHaveBeenCalledOnce());
+        const prompt = confirmDanger.mock.calls[0][1];
+        expect(prompt.message).toContain('3 轮对话');
+        expect(prompt.message).toContain('常驻世界书正文');
+        expect(prompt.message).toContain('接管条件');
+        expect(prompt.message).toContain('jev');
+        expect(prompt.message).toContain('设置 / 模型服务');
+        expect(prompt.message).toContain('可能产生费用');
+        expect(prompt.message).toContain('Lore');
+        expect(setEnabled).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(byControl(target, 'master').checked).toBe(false));
+        check(target, 'master');
+        await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledWith(true));
+        await vi.waitFor(() => expect(target.textContent).toContain('自动决策已启用'));
+    });
+
+    it('enables automatic decisions without confirmation when no mounted book takes over', async () => {
+        const runtime = makeRuntime();
+        runtime.state.activeWorlds[0].routerEnabled = false;
+        const { target, setEnabled } = await mount(runtime, { enabled: false });
+        check(target, 'master');
+        await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledWith(true));
+        expect(confirmDanger).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(target.textContent).toContain('自动决策已启用'));
+    });
+
+    it('keeps a persistent outbound and cost notice visible while enabled', async () => {
+        const { target } = await mount();
+        expect(target.textContent).toContain('自动决策已启用');
+        expect(target.textContent).toContain('3 轮对话');
+        expect(target.textContent).toContain('常驻世界书正文');
+        expect(target.textContent).toContain('接管条件');
+        expect(target.textContent).toContain('jev');
+        expect(target.textContent).toContain('设置 / 模型服务');
+        expect(target.textContent).toContain('可能产生费用');
+        expect(target.textContent).toContain('关闭总开关或暂停该书接管可停止自动请求');
+    });
+
+    it('confirms outbound sending before saving an enabled world config and skips disabled saves', async () => {
+        const { target, runtime } = await mount();
+        vi.mocked(confirmDanger).mockResolvedValueOnce(false);
+        click(target, '保存世界书配置');
+        await vi.waitFor(() => expect(confirmDanger).toHaveBeenCalledOnce());
+        expect(runtime.saveConfig).not.toHaveBeenCalled();
+        const prompt = confirmDanger.mock.calls[0][1];
+        expect(prompt.title).toContain('Lore');
+        expect(prompt.message).toContain('可能产生费用');
+        expect(prompt.message).toContain('3 轮对话');
+        expect(prompt.message).toContain('jev');
+        check(target, 'world-enabled', false);
+        click(target, '保存世界书配置');
+        await vi.waitFor(() => expect(runtime.saveConfig).toHaveBeenCalledOnce());
+        expect(confirmDanger).toHaveBeenCalledOnce();
     });
 
     it('shows probability separately from final injection and never requests a background test', async () => {
