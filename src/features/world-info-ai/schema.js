@@ -106,3 +106,12 @@ export function parseConfigExchange(text) {
 export function serializeConfigExchange(config) {
     return JSON.stringify({ format: 'tt-toolkit.world-info-decision.v1', config: parseWorldInfoAiConfig(config) }, null, 2);
 }
+
+export function worldInfoDecisionFilename(now = new Date()) {
+    const pad = value => String(value).padStart(2, '0');
+    const stamp = [
+        now.getFullYear(), pad(now.getMonth() + 1), pad(now.getDate()),
+        '-', pad(now.getHours()), pad(now.getMinutes()), pad(now.getSeconds()),
+    ].join('');
+    return `world-info-decision-${stamp}.json`;
+}

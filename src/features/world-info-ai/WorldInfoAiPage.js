@@ -26,7 +26,7 @@ export function mountWorldInfoAiPage(target, props) {
         enabled: props.enabled, draft: null, draftWorld: '', data: null, saved: '',
         settings: null, savedSettings: '', filter: '', scope: 'mounted', selection: new Set(),
         notice: '', noticeKind: '', preview: null, batchThreshold: '0.7',
-        working: false, switching: false, entryErrors: {}, settingsErrors: {},
+        working: false, switching: false, exporting: false, stale: false, entryErrors: {}, settingsErrors: {},
     };
     let disposed = false;
     let pendingFocus = null;
@@ -63,6 +63,7 @@ export function mountWorldInfoAiPage(target, props) {
         view.data = state.worldData ? clone(state.worldData) : null;
         view.selection.clear();
         view.preview = null;
+        view.stale = false;
         view.entryErrors = {};
         if (view.draft) {
             view.draft.entries = Object.assign(Object.create(null), view.draft.entries);
@@ -82,7 +83,7 @@ export function mountWorldInfoAiPage(target, props) {
     async function run(task) {
         if (disposed) return;
         try { await task(); }
-        catch (error) { notice(textError(error), 'warning'); }
+        catch (error) { view.stale ||= error?.code === 'WORLD_INFO_STALE'; notice(textError(error), 'warning'); }
         if (!disposed) render();
     }
     async function commit(task) {
@@ -130,6 +131,36 @@ export function mountWorldInfoAiPage(target, props) {
     function requireCurrentWorld() {
         if (view.draftWorld !== runtime.state.selectedWorld)
             throw new Error('编辑目标已变化，请重新选择世界书后操作；草稿已保留。');
+    }
+    async function rereadWorld() {
+        const name = view.draftWorld || runtime.state.selectedWorld;
+        if (!name) throw new Error('请先选择世界书。');
+        if (dirty() && !await confirm({ title: '放弃未保存的条目配置？', confirmLabel: '放弃并重读',
+            message: `重读“${name}”将放弃当前草稿。已保存配置不受影响。` })) return;
+        await commit(async () => {
+            view.switching = true;
+            try { await runtime.selectWorld(name); loadDraft(); notice(`已重新读取“${name}”，草稿与最新世界书一致。`); }
+            finally { view.switching = false; }
+        });
+    }
+    async function refreshWorlds() {
+        if (dirty() && !await confirm({ title: '放弃未保存的条目配置？', confirmLabel: '放弃并刷新',
+            message: '刷新将重新读取当前世界书并放弃本页草稿。已保存配置不受影响。' })) return;
+        await runtime.refreshWorlds();
+        loadDraft();
+        notice(runtime.state.error ? '世界书列表已刷新，当前世界书读取失败。' : '世界书列表已刷新，已重新读取当前世界书草稿。');
+    }
+    async function exportCurrentDraft() {
+        if (view.exporting) return;
+        const config = validateEntries();
+        view.exporting = true; render();
+        try {
+            const result = await runtime.exportConfig(clone(config));
+            if (result?.status === 'saved') notice('已导出决策配置，不包含模型密钥。');
+            else if (result?.status === 'cancelled') notice('已取消导出决策配置，未写入文件。');
+            else throw new Error('宿主导出结果无法确认，请检查目标位置后再重试。');
+        }
+        finally { view.exporting = false; }
     }
     async function saveConfig() {
         requireCurrentWorld();
@@ -280,7 +311,8 @@ export function mountWorldInfoAiPage(target, props) {
         world.value = view.draftWorld || runtime.state.selectedWorld || '';
         world.addEventListener('change', () => { const name = world.value; if (name) void run(() => switchWorld(name)); else render(); });
         return h('div', { className: 'world-ai-toolbar' }, field('显示范围', scope), field('编辑世界书', world),
-            button('刷新世界书', async () => { await runtime.refreshWorlds(); notice('世界书列表已刷新；本页草稿保留。'); }));
+            button('刷新世界书', refreshWorlds),
+            button('重读当前世界书', rereadWorld, { dataset: { control: 'reread-world' }, disabled: locked() || !(view.draftWorld || runtime.state.selectedWorld) }));
     }
     function renderEntry(entry) {
         const uid = String(entry.uid);
@@ -360,7 +392,7 @@ export function mountWorldInfoAiPage(target, props) {
             h('label', {}, enabled, h('span', { text: '此书接管启用（草稿）' }))),
         h('p', { className: 'world-ai-help', text: `配置存储：${runtime.state.storageBackend ?? '未知'}。常驻、向量、关键词条目均可配置；暂停接管保留条件。实际注入仍由宿主约束决定。` }),
         h('div', { className: 'world-ai-toolbar' }, field('搜索条目', search),
-            button('导出当前草稿配置', async () => { const config = validateEntries(); await runtime.exportConfig(clone(config)); notice('已导出决策配置，不包含模型密钥。'); }),
+            button('导出当前草稿配置', exportCurrentDraft, { dataset: { control: 'export-config' }, disabled: locked() || view.exporting }),
             field('导入配置文件', file), button('重置当前世界书决策配置', resetConfig)),
         importPreview() ?? '',
         h('div', { className: 'world-ai-batch' },
@@ -430,6 +462,7 @@ export function mountWorldInfoAiPage(target, props) {
             !view.enabled ? callout('功能已暂停：生成时不会请求决策模型；仍可编辑配置，手动测试需单独确认。') : null,
             runtime.state.warning ? callout(runtime.state.warning, 'warning') : null,
             runtime.state.error ? callout(runtime.state.error, 'warning') : null,
+            view.stale ? callout('世界书已被其它操作修改，当前草稿未写入。请点击“重读当前世界书”重新载入并核对。', 'warning') : null,
             view.notice ? h('div', { className: `callout ${view.noticeKind}`, text: view.notice, attrs: { role: 'status' } }) : null,
             runtime.state.status ? h('p', { className: 'world-ai-help', text: runtime.state.status }) : null,
             dirty() && runtime.state.selectedWorld !== view.draftWorld ? callout(`宿主选择已改变；保留“${view.draftWorld}”草稿。请重新选择世界书，确认放弃草稿后继续。`, 'warning') : null,

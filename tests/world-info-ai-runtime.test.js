@@ -623,4 +623,29 @@ describe('decision cache, manual tests and visible settings', () => {
         expect(runtime.state.error).not.toContain('private-request-detail');
         expect(log.error).not.toHaveBeenCalled();
     });
+
+    it('exports with a timestamped filename and logs saved, cancelled and failed outcomes separately', async () => {
+        const { runtime, host, log } = setup();
+        const value = config();
+        host.exportFile.mockResolvedValueOnce({ status: 'saved', mode: 'host-download', message: '导出成功。' });
+        expect((await runtime.exportConfig(value)).status).toBe('saved');
+        const [content, filename, mimeType] = host.exportFile.mock.calls[0];
+        expect(filename).toMatch(/^world-info-decision-\d{8}-\d{6}\.json$/);
+        expect(mimeType).toBe('application/json');
+        expect(JSON.parse(content)).toMatchObject({ format: 'tt-toolkit.world-info-decision.v1' });
+        expect(log.info).toHaveBeenCalledWith('config.exported', {
+            data: { operation: 'config.export', format: 'json', outcome: 'saved' },
+        });
+        host.exportFile.mockResolvedValueOnce({ status: 'cancelled', mode: 'host-download', message: '已取消导出。' });
+        expect((await runtime.exportConfig(value)).status).toBe('cancelled');
+        expect(log.warn).toHaveBeenCalledWith('config.export_cancelled', {
+            data: { operation: 'config.export', format: 'json', outcome: 'cancelled' },
+        });
+        host.exportFile.mockRejectedValueOnce(new ToolkitError('FILE_EXPORT_FAILED', '宿主文件导出失败。'));
+        await expect(runtime.exportConfig(value)).rejects.toMatchObject({ code: 'FILE_EXPORT_FAILED' });
+        expect(log.warn).toHaveBeenCalledWith('config.export_failed', expect.objectContaining({
+            data: expect.objectContaining({ operation: 'config.export', outcome: 'not-confirmed' }),
+        }));
+        expect(JSON.stringify([...log.info.mock.calls, ...log.warn.mock.calls])).not.toContain('secret-key');
+    });
 });

@@ -1,4 +1,5 @@
 import { ToolkitError } from '../../kernel/errors.js';
+import { logFileExportFailure } from '../../kernel/file-export.js';
 import { sameConversationIdentity } from '../../kernel/chat-projection.js';
 import { sha256Hex } from '../../kernel/hash.js';
 import { WORLD_INFO_LORE_LISTS, worldInfoContractFailureData, worldInfoSnapshotFailureData } from '../../kernel/world-info.js';
@@ -8,7 +9,8 @@ import { buildDecisionContext } from './context.js';
 import { applyActivationDecision } from './routing.js';
 import { WorldInfoAiConfigStore } from './storage.js';
 import { FEATURE_SETTINGS_KEY, createDefaultWorldInfoAiFeatureSettings, isAiModeEligible,
-    parseWorldInfoAiConfig, parseWorldInfoAiFeatureSettings, serializeConfigExchange, worldEntryKey } from './schema.js';
+    parseWorldInfoAiConfig, parseWorldInfoAiFeatureSettings, serializeConfigExchange,
+    worldEntryKey, worldInfoDecisionFilename } from './schema.js';
 
 const SUPPORTED_TYPES = new Set(['normal', 'regenerate', 'swipe', 'continue']);
 const CACHE_TTL_MS = 60000;
@@ -432,6 +434,20 @@ export class WorldInfoAiRuntime {
         this.notify();
     }
     async exportConfig(config) {
-        return this.host.exportFile(serializeConfigExchange(config), 'world-info-decision.json', 'application/json');
+        const validated = parseWorldInfoAiConfig(config);
+        try {
+            const result = await this.host.exportFile(serializeConfigExchange(validated),
+                worldInfoDecisionFilename(), 'application/json');
+            if (result?.status === 'saved')
+                this.log?.info('config.exported', { data: { operation: 'config.export', format: 'json', outcome: 'saved' } });
+            else
+                this.log?.warn('config.export_cancelled', { data: { operation: 'config.export', format: 'json', outcome: 'cancelled' } });
+            return result;
+        }
+        catch (error) {
+            logFileExportFailure(this.log, 'config.export_failed', 'config.export', error,
+                'features/world-info-ai/runtime.js');
+            throw error;
+        }
     }
 }

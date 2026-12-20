@@ -52,7 +52,7 @@ function makeRuntime() {
         }),
         testConditions: vi.fn(async () => undefined), cancelTest: vi.fn(),
         clearCache: vi.fn(), clearRounds: vi.fn(() => { state.rounds = []; emit(); }),
-        exportConfig: vi.fn(async () => undefined),
+        exportConfig: vi.fn(async () => ({ status: 'saved', mode: 'host-download', message: '导出成功，宿主已完成文件导出。' })),
     };
 }
 const disposers = [];
@@ -253,6 +253,71 @@ describe('decision activation management', () => {
         await vi.waitFor(() => expect(runtime.exportConfig).toHaveBeenCalledOnce());
         expect(runtime.exportConfig.mock.calls[0][0].entries['1'].threshold).toBe(0.9);
         expect(Object.keys(runtime.exportConfig.mock.calls[0][0])).toEqual(['schemaVersion', 'enabled', 'entries']);
+    });
+
+    it('reloads the current draft on refresh when clean and confirms before discarding a dirty draft', async () => {
+        const { target, runtime } = await mount();
+        const baseCalls = runtime.refreshWorlds.mock.calls.length;
+        runtime.refreshWorlds.mockImplementation(async () => {
+            runtime.state.config.entries['1'].aiDescription = 'fresh condition from host';
+            runtime.state.worldData.entries['6'] = { uid: 6, comment: 'Fresh entry', content: 'fresh' };
+            runtime.emit();
+        });
+        click(target, '刷新世界书');
+        await vi.waitFor(() => expect(byControl(target, 'condition-1').value).toBe('fresh condition from host'));
+        expect(runtime.state.worldData.entries['6'].comment).toBe('Fresh entry');
+
+        input(target, 'condition-1', 'dirty local condition');
+        vi.mocked(confirmDanger).mockResolvedValueOnce(false);
+        click(target, '刷新世界书');
+        await vi.waitFor(() => expect(confirmDanger).toHaveBeenCalledOnce());
+        expect(confirmDanger.mock.calls[0][1].message).toContain('放弃本页草稿');
+        expect(runtime.refreshWorlds).toHaveBeenCalledTimes(baseCalls + 1);
+        expect(byControl(target, 'condition-1').value).toBe('dirty local condition');
+
+        click(target, '刷新世界书');
+        await vi.waitFor(() => expect(runtime.refreshWorlds).toHaveBeenCalledTimes(baseCalls + 2));
+        expect(byControl(target, 'condition-1').value).toBe('fresh condition from host');
+    });
+
+    it('points a stale save failure at the reread action and reloads the fresh book into the draft', async () => {
+        const { target, runtime } = await mount();
+        runtime.saveConfig.mockRejectedValueOnce(Object.assign(
+            new Error('世界书已被其它操作修改，草稿已保留；请重新读取后核对，不会覆盖新内容。'),
+            { code: 'WORLD_INFO_STALE' },
+        ));
+        click(target, '保存世界书配置');
+        await vi.waitFor(() => expect(target.textContent).toContain('请点击“重读当前世界书”'));
+        runtime.selectWorld.mockImplementationOnce(async name => {
+            runtime.state.selectedWorld = name;
+            runtime.state.worldData = { entries: { 1: { uid: 1, comment: 'Rain', content: 'fresh rain body' } } };
+            runtime.state.config = { schemaVersion: 2, enabled: true, entries: {
+                1: { mode: 'native', aiDescription: 'fresh server condition', threshold: null },
+            } };
+            runtime.emit();
+        });
+        byControl(target, 'reread-world').click();
+        await vi.waitFor(() => expect(runtime.selectWorld).toHaveBeenCalledWith('Lore'));
+        await vi.waitFor(() => expect(byControl(target, 'condition-1').value).toBe('fresh server condition'));
+        expect(target.textContent).not.toContain('请点击“重读当前世界书”');
+    });
+
+    it('reports export cancellation distinctly and blocks duplicate exports while active', async () => {
+        const { target, runtime } = await mount();
+        let resolveExport;
+        runtime.exportConfig.mockImplementationOnce(() => new Promise(resolve => { resolveExport = resolve; }));
+        byControl(target, 'export-config').click();
+        await vi.waitFor(() => expect(runtime.exportConfig).toHaveBeenCalledOnce());
+        expect(byControl(target, 'export-config').disabled).toBe(true);
+        byControl(target, 'export-config').click();
+        expect(runtime.exportConfig).toHaveBeenCalledOnce();
+        resolveExport({ status: 'cancelled', mode: 'host-download', message: '已取消导出。' });
+        await vi.waitFor(() => expect(target.textContent).toContain('已取消导出决策配置'));
+        expect(target.textContent).not.toContain('已导出决策配置');
+        expect(byControl(target, 'export-config').disabled).toBe(false);
+        runtime.exportConfig.mockResolvedValueOnce({ status: 'saved', mode: 'host-download', message: '导出成功。' });
+        byControl(target, 'export-config').click();
+        await vi.waitFor(() => expect(target.textContent).toContain('已导出决策配置，不包含模型密钥。'));
     });
 
     it('keeps damaged schemas blocked until an explicitly confirmed reset', async () => {
