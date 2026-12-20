@@ -13,8 +13,9 @@ import {
 import { filterEntries, statsForEntries, summarizeEntries } from './entry-list.js';
 import { repairEntryUid as repairEntryUidImpl } from './entry-repair.js';
 import { readEntryImageBindingSafe } from '../world-info-images/schema.js';
+import { autosaveMethods } from './autosave.js';
+import { chatChangedMethods } from './chat-changed.js';
 
-const AUTOSAVE_DEBOUNCE_MS = 1000;
 const SETTINGS_KEY = 'world-info-editor-settings-v1';
 
 export class WorldInfoEditorRuntime {
@@ -23,6 +24,9 @@ export class WorldInfoEditorRuntime {
         this.log = log;
         this.listeners = new Set();
         this.autoSaveTimer = null;
+        this.autoSaveDeadline = null;
+        this.chatChangedDisposer = null;
+        this.chatChangedTask = Promise.resolve();
         this.pending = null;
         this.statsCache = null;
         this.revision = 0;
@@ -32,7 +36,7 @@ export class WorldInfoEditorRuntime {
             worldNames: [], activeBindings: [], selectedWorld: '', worldData: null,
             selectedUid: null, currentDraft: null, dirty: false, saveStatus: 'idle',
             lastSavedTime: null, lastConversionCount: 0, error: null, busy: false, searchQuery: '', filter: 'all', sort: 'order',
-            settings: createDefaultWorldInfoEditorSettings(), settingsError: '',
+            settings: createDefaultWorldInfoEditorSettings(), settingsError: '', chatChangedNotice: '',
         };
     }
 
@@ -46,13 +50,8 @@ export class WorldInfoEditorRuntime {
             listener(this.state);
     }
 
-    cancelTimer() {
-        if (this.autoSaveTimer)
-            clearTimeout(this.autoSaveTimer);
-        this.autoSaveTimer = null;
-    }
-
     async init() {
+        this.subscribeChatChanged();
         if (!this.settingsLoaded)
             await this.loadSettings();
         // 返回页面时不丢弃未保存草稿，但世界书集合与聊天绑定仍要刷新。
@@ -116,7 +115,7 @@ export class WorldInfoEditorRuntime {
     }
 
     // keepDraft：只对齐磁盘事实源，不写入也未保存的草稿（“重读世界书”入口）。
-    async refreshWorlds({ keepDraft = false } = {}) {
+    async refreshWorlds({ keepDraft = false, preferBinding = false } = {}) {
         if (keepDraft)
             await this.awaitPending();
         else
@@ -127,8 +126,9 @@ export class WorldInfoEditorRuntime {
         const preferred = ['chat', 'character', 'persona', 'global']
             .map(source => bindings.find(binding => binding.source === source)?.name)
             .find(name => this.state.worldNames.includes(name));
-        const selected = this.state.worldNames.includes(this.state.selectedWorld)
-            ? this.state.selectedWorld : preferred ?? this.state.worldNames[0] ?? '';
+        const currentValid = this.state.worldNames.includes(this.state.selectedWorld) ? this.state.selectedWorld : null;
+        const selected = (preferBinding ? preferred ?? currentValid : currentValid ?? preferred)
+            ?? this.state.worldNames[0] ?? '';
         if (selected)
             return this.selectWorld(selected, { keepDraft });
         this.state.selectedWorld = '';
@@ -228,11 +228,7 @@ export class WorldInfoEditorRuntime {
         this.revision++;
         this.state.dirty = true;
         this.state.saveStatus = 'unsaved';
-        this.cancelTimer();
-        this.autoSaveTimer = setTimeout(() => {
-            this.autoSaveTimer = null;
-            void this.saveCurrentDraft({ isAuto: true }).catch(() => {}); // Error retained in state.
-        }, AUTOSAVE_DEBOUNCE_MS);
+        this.scheduleAutoSave();
         this.notify();
     }
 
@@ -340,6 +336,7 @@ export class WorldInfoEditorRuntime {
         this.cancelTimer();
         if (this.pending)
             await this.pending;
+        this.cancelTimer();
         if (!this.state.currentDraft)
             return;
         if (!isAuto)
@@ -368,11 +365,8 @@ export class WorldInfoEditorRuntime {
         }
         else {
             this.state.saveStatus = 'unsaved';
-            this.cancelTimer();
-            this.autoSaveTimer = setTimeout(() => {
-                this.autoSaveTimer = null;
-                void this.saveCurrentDraft({ isAuto: true }).catch(() => {});
-            }, AUTOSAVE_DEBOUNCE_MS);
+            if (!this.autoSaveTimer)
+                this.scheduleAutoSave();
         }
         this.notify();
         return true;
@@ -496,4 +490,6 @@ export class WorldInfoEditorRuntime {
         return this.statsCache.stats;
     }
 }
+
+Object.assign(WorldInfoEditorRuntime.prototype, autosaveMethods, chatChangedMethods);
 

@@ -19,10 +19,12 @@ export class WorldInfoImagesRuntime extends WorldInfoEditorRuntime {
     }
 
     activate() {
+        this.subscribeChatChanged();
         return this.images.activate();
     }
 
     async deactivate() {
+        this.disposeChatChanged();
         this.images.deactivate();
         await this.flush();
     }

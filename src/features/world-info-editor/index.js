@@ -8,6 +8,6 @@ export async function createWorldInfoEditorFeature(context) {
     return {
         mount: (target, props) => mountWorldInfoEditorPage(target, { ...props, runtime }),
         activate: () => runtime.init(),
-        deactivate: () => runtime.flush(),
+        deactivate: () => runtime.deactivate(),
     };
 }

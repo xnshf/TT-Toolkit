@@ -59,6 +59,14 @@ export function mountWorldInfoImagesPage(target, props) {
     };
 
     const notices = createNoticeController(() => render());
+
+    function syncChatNotice() {
+        const text = runtime.takeChatChangedNotice?.();
+        if (!text) return false;
+        notices.show(text, 'info');
+        return true;
+    }
+
     const run = createActionRunner({ notices, render, failureKind: 'warning' });
     const control = key => ({ 'data-control': key });
     target.classList.add('wii-host');
@@ -375,6 +383,7 @@ export function mountWorldInfoImagesPage(target, props) {
 
     function render() {
         if (disposed) return;
+        syncChatNotice();
         const prevList = target.querySelector('.wii-card-list');
         if (prevList) listScrollTop = prevList.scrollTop;
 
@@ -455,8 +464,9 @@ export function mountWorldInfoImagesPage(target, props) {
 
     target.addEventListener('paste', onPaste);
     const unsubscribe = runtime.subscribe(() => {
+        const chatNotice = syncChatNotice();
         const active = target.ownerDocument.activeElement;
-        if ((active?.dataset?.control === 'description' || active?.dataset?.control === 'search')
+        if (!chatNotice && (active?.dataset?.control === 'description' || active?.dataset?.control === 'search')
             && target.contains(active) && renderedUid === runtime.state.selectedUid && renderedWorld === runtime.state.selectedWorld) {
             updateStatus();
             const list = target.querySelector('.wii-card-list');

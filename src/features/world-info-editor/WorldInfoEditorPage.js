@@ -46,6 +46,14 @@ export function mountWorldInfoEditorPage(target, props) {
     let settingsFeedback = [];
     const notices = createNoticeController(syncNotice);
 
+    function syncChatNotice() {
+        const text = runtime.takeChatChangedNotice?.();
+        if (!text) return false;
+        notices.show(text, 'info');
+        syncNotice();
+        return true;
+    }
+
     function syncNotice() {
         if (disposed || !noticeSlot) return;
         const banner = noticeBanner(notices.current, () => notices.clear(true));
@@ -121,6 +129,7 @@ export function mountWorldInfoEditorPage(target, props) {
     });
     const unsubscribe = runtime.subscribe(() => {
         if (disposed) return;
+        syncChatNotice();
         if (isTyping()) {
             syncLiveStatus();
             return;
@@ -354,6 +363,7 @@ export function mountWorldInfoEditorPage(target, props) {
     function render() {
         if (disposed)
             return;
+        syncChatNotice();
         listControls.cancelPendingSearch();
         // 重绘前记住列表滚动位置：从详情返回长列表时不应回到顶部。
         const previousList = target.querySelector('.wie-card-list');

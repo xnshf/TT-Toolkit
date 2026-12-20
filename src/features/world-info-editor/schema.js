@@ -227,6 +227,7 @@ export function normalizeEntry(entry, fallbackUid = 0) {
     normalized.depth = Number.isFinite(Number(normalized.depth)) ? Number(normalized.depth) : 4;
     normalized.position = Number.isFinite(Number(normalized.position)) ? Number(normalized.position) : 0;
     normalized.probability = Number.isFinite(Number(normalized.probability)) ? Number(normalized.probability) : 100;
+    normalized.useProbability = normalized.useProbability === undefined ? true : Boolean(normalized.useProbability);
 
     return normalized;
 }

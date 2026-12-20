@@ -5,6 +5,7 @@ import { entryUidMismatch, normalizeEntryKey } from '../src/features/world-info-
 function createMockHost(worlds = {}) {
     const dataStore = structuredClone(worlds);
     const globalStore = {};
+    const handlers = new Map();
     return {
         listWorldInfoNames: vi.fn(() => Object.keys(dataStore)),
         activeWorldInfoBindings: vi.fn(() => [
@@ -18,6 +19,19 @@ function createMockHost(worlds = {}) {
         globalGet: vi.fn(async key => structuredClone(globalStore[key])),
         globalSet: vi.fn(async (key, value) => { globalStore[key] = structuredClone(value); }),
         globalDelete: vi.fn(async key => { delete globalStore[key]; }),
+        onHostEvent: vi.fn((name, handler) => {
+            const list = handlers.get(name) ?? [];
+            list.push(handler);
+            handlers.set(name, list);
+            return () => {
+                const current = handlers.get(name) ?? [];
+                const index = current.indexOf(handler);
+                if (index >= 0) current.splice(index, 1);
+            };
+        }),
+        emitHostEvent: (name, ...args) => {
+            for (const handler of [...(handlers.get(name) ?? [])]) handler(...args);
+        },
         _store: dataStore,
         _global: globalStore,
     };
@@ -41,6 +55,76 @@ describe('WorldInfoEditorRuntime', () => {
         expect(runtime.state.selectedUid).toBe(1);
         expect(runtime.state.currentDraft?.comment).toBe('条目一');
         expect(runtime.state.dirty).toBe(false);
+    });
+
+    it('refreshes chat bindings and switches the preferred book on CHAT_CHANGED when no draft exists', async () => {
+        const host = createMockHost({
+            LoreA: { entries: { 1: { uid: 1, comment: 'A', content: 'a' } } },
+            LoreB: { entries: { 1: { uid: 1, comment: 'B', content: 'b' } } },
+        });
+        host.activeWorldInfoBindings.mockReturnValue([{ name: 'LoreA', source: 'chat' }]);
+        const runtime = new WorldInfoEditorRuntime(host);
+        await runtime.init();
+        expect(runtime.state.selectedWorld).toBe('LoreA');
+
+        host.activeWorldInfoBindings.mockReturnValue([{ name: 'LoreB', source: 'chat' }]);
+        host.emitHostEvent('CHAT_CHANGED');
+        await runtime.chatChangedTask;
+        expect(runtime.state.activeBindings).toEqual([{ name: 'LoreB', source: 'chat' }]);
+        expect(runtime.state.selectedWorld).toBe('LoreB');
+        expect(runtime.state.currentDraft.comment).toBe('B');
+    });
+
+    it('refreshes bindings on CHAT_CHANGED but keeps a dirty book, draft and emits a notice', async () => {
+        const host = createMockHost({
+            LoreA: { entries: { 1: { uid: 1, comment: 'A', content: 'a' } } },
+            LoreB: { entries: { 1: { uid: 1, comment: 'B', content: 'b' } } },
+        });
+        host.activeWorldInfoBindings.mockReturnValue([{ name: 'LoreA', source: 'chat' }]);
+        const runtime = new WorldInfoEditorRuntime(host);
+        await runtime.init();
+        runtime.updateDraftField('comment', '未保存草稿');
+        const loadsBefore = host.loadWorldInfoFresh.mock.calls.length;
+
+        host.activeWorldInfoBindings.mockReturnValue([{ name: 'LoreB', source: 'chat' }]);
+        host.emitHostEvent('CHAT_CHANGED');
+        await runtime.chatChangedTask;
+        expect(runtime.state.activeBindings).toEqual([{ name: 'LoreB', source: 'chat' }]);
+        expect(runtime.state.selectedWorld).toBe('LoreA');
+        expect(runtime.state.currentDraft.comment).toBe('未保存草稿');
+        expect(runtime.state.dirty).toBe(true);
+        expect(runtime.state.chatChangedNotice).toContain('聊天已切换，来源标记已更新');
+        expect(host.loadWorldInfoFresh).toHaveBeenCalledTimes(loadsBefore);
+        expect(host.saveWorldInfo).not.toHaveBeenCalled();
+        expect(runtime.takeChatChangedNotice()).toContain('聊天已切换，来源标记已更新');
+        expect(runtime.state.chatChangedNotice).toBe('');
+        runtime.cancelTimer();
+    });
+
+    it('bounds the autosave debounce with a maximum wait during continuous edits', async () => {
+        vi.useFakeTimers();
+        try {
+            const host = createMockHost({
+                TestWorld: { entries: { 1: { uid: 1, comment: '原始', content: '原始', key: [] } } },
+            });
+            host.activeWorldInfoBindings.mockReturnValue([{ name: 'TestWorld', source: 'chat' }]);
+            const runtime = new WorldInfoEditorRuntime(host);
+            await runtime.init();
+
+            for (let i = 1; i <= 7; i++) {
+                runtime.updateDraftField('content', `编辑${i}`);
+                await vi.advanceTimersByTimeAsync(700);
+            }
+            expect(host.saveWorldInfo).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(100);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(host.saveWorldInfo).toHaveBeenCalledTimes(1);
+            expect(host._store.TestWorld.entries[1].content).toBe('编辑7');
+            expect(runtime.state.dirty).toBe(false);
+        }
+        finally {
+            vi.useRealTimers();
+        }
     });
 
     it('updates draft fields, tracks dirty state and auto-saves on debounce', async () => {

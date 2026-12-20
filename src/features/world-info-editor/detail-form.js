@@ -194,7 +194,18 @@ export function createDetailForm({ runtime, view, render, saveManually, schedule
 
         const depthInput = bind('depth', { min: 0 })(h('input', { type: 'number', className: 'wie-input-text', value: String(draft.depth ?? 4), min: 0 }));
         const orderInput = bind('order')(h('input', { type: 'number', className: 'wie-input-text', value: String(draft.order ?? 100), step: 10 }));
-        const probInput = bind('probability', { min: 1, max: 100 })(h('input', { type: 'number', className: 'wie-input-text', value: String(draft.probability ?? 100), min: 1, max: 100 }));
+        const useProbability = draft.useProbability === undefined ? true : Boolean(draft.useProbability);
+        const probInput = bind('probability', { min: 1, max: 100 })(h('input', {
+            type: 'number', className: 'wie-input-text', value: String(draft.probability ?? 100), min: 1, max: 100,
+            disabled: !useProbability,
+            title: useProbability ? undefined : '概率未启用：条目触发时不会掷概率，此数值保留但不生效。',
+        }));
+        const useProbabilityToggle = h('input', {
+            type: 'checkbox', checked: useProbability, dataset: { control: 'use-probability' },
+        });
+        useProbabilityToggle.addEventListener('change', () => {
+            runtime.updateDraftField('useProbability', useProbabilityToggle.checked);
+        });
 
         const outletInput = h('input', { className: 'wie-input-text', value: draft.outletName ?? '', placeholder: '宿主 Outlet 名称', attrs: { 'aria-label': 'Outlet 名称' } });
         outletInput.addEventListener('input', () => runtime.updateDraftField('outletName', outletInput.value));
@@ -217,9 +228,18 @@ export function createDetailForm({ runtime, view, render, saveManually, schedule
                     ? paramItem('Outlet 名称', outletInput)
                     : null,
                 paramItem('顺序 (Order)', orderInput),
-                paramItem('概率 (%)', probInput),
+                paramItem(useProbability ? '概率 (%)' : '概率 (%) · 未启用', probInput),
                 paramItem('角色 (Role)', roleSelect),
             ),
+            h('div', { className: 'wie-checkbox-group' },
+                h('label', { className: 'wie-checkbox-label' }, useProbabilityToggle, h('span', { text: '启用触发概率 (Use Probability)' })),
+            ),
+            h('span', {
+                className: 'wie-hint',
+                text: useProbability
+                    ? '关闭后条目不掷触发概率；概率数值仍保留，重新启用即可生效。'
+                    : '概率未启用：条目触发时不会掷概率，概率数值不生效但仍保留。',
+            }),
         );
     }
 

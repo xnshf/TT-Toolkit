@@ -141,6 +141,32 @@ describe('independent world info images feature', () => {
         } finally { unmount(); target.remove(); }
     });
 
+    it('refreshes source labels on CHAT_CHANGED and shows a notice without switching away from a dirty draft', async () => {
+        const host = createHost();
+        let bindings = [{ name: 'Lore', source: 'character' }];
+        host.activeWorldInfoBindings = () => bindings;
+        const runtime = new WorldInfoImagesRuntime(host);
+        const target = document.createElement('div');
+        document.body.append(target);
+        const unmount = mountWorldInfoImagesPage(target, { runtime, enabled: true, setEnabled: vi.fn() });
+        try {
+            await vi.waitFor(() => expect(target.querySelector('select option')?.textContent).toContain('[当前角色] Lore'));
+            await runtime.bindEntryImageFromFile(imageFile());
+            const draftBinding = runtime.state.currentDraft.extensions['tt-toolkit'].image;
+            bindings = [{ name: 'Lore', source: 'chat' }];
+            host.emit('CHAT_CHANGED');
+            await vi.waitFor(() => expect(target.querySelector('.feature-notice')?.textContent).toContain('聊天已切换，来源标记已更新'));
+            expect(target.querySelector('select option').textContent).toContain('[当前聊天] Lore');
+            expect(runtime.state.selectedWorld).toBe('Lore');
+            expect(runtime.state.currentDraft.extensions['tt-toolkit'].image).toEqual(draftBinding);
+            expect(runtime.state.dirty).toBe(true);
+        } finally {
+            runtime.cancelTimer();
+            unmount();
+            target.remove();
+        }
+    });
+
     it('scrolls the description above the soft keyboard on focus and input', async () => {
         const host = createHost();
         const binding = {

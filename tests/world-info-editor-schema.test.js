@@ -80,6 +80,13 @@ describe('world-info-editor schema', () => {
         expect(normalized.order).toBe(100);
     });
 
+    it('keeps useProbability compatible with the host default and boolean field', () => {
+        expect(createNewEntry(4).useProbability).toBe(true);
+        expect(normalizeEntry({ uid: 1 }).useProbability).toBe(true);
+        expect(normalizeEntry({ uid: 1, useProbability: false }).useProbability).toBe(false);
+        expect(normalizeEntry({ uid: 1, useProbability: 0 }).useProbability).toBe(false);
+    });
+
     it('clones entry deeply without referencing original mutated fields', () => {
         const entry = createNewEntry(7, '原始条目');
         entry.key.push('初始词');

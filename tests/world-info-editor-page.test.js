@@ -23,6 +23,7 @@ function createMockHost() {
             },
         },
     };
+    const handlers = new Map();
     return {
         listWorldInfoNames: vi.fn(() => ['MyLore']),
         activeWorldInfoBindings: vi.fn(() => [{ name: 'MyLore', source: 'chat' }]),
@@ -31,6 +32,19 @@ function createMockHost() {
         globalGet: vi.fn(async () => undefined),
         globalSet: vi.fn(async () => undefined),
         globalDelete: vi.fn(async () => undefined),
+        onHostEvent: vi.fn((name, handler) => {
+            const list = handlers.get(name) ?? [];
+            list.push(handler);
+            handlers.set(name, list);
+            return () => {
+                const current = handlers.get(name) ?? [];
+                const index = current.indexOf(handler);
+                if (index >= 0) current.splice(index, 1);
+            };
+        }),
+        emitHostEvent: (name, ...args) => {
+            for (const handler of [...(handlers.get(name) ?? [])]) handler(...args);
+        },
         _store: store,
     };
 }
@@ -574,6 +588,83 @@ describe('WorldInfoEditorPage', () => {
             unmount();
             target.remove();
         }
+    });
+
+    it('exposes useProbability and disables the probability input when probability is off', async () => {
+        const target = document.body.appendChild(document.createElement('div'));
+        const host = createMockHost();
+        host._store.MyLore.entries[1] = {
+            uid: 1, comment: '关闭概率条目', key: [], keysecondary: [], selective: false,
+            content: '正文', constant: false, disable: false, order: 100, probability: 42, useProbability: false,
+        };
+        const runtime = new WorldInfoEditorRuntime(host);
+        const dispose = mountWorldInfoEditorPage(target, { runtime, enabled: true, setEnabled: vi.fn() });
+        try {
+            await vi.waitFor(() => expect(target.querySelector('[data-control="use-probability"]')).not.toBeNull());
+            const toggle = target.querySelector('[data-control="use-probability"]');
+            const probability = target.querySelector('[data-field="probability"]');
+            expect(toggle.checked).toBe(false);
+            expect(probability.disabled).toBe(true);
+            expect(probability.title).toContain('概率未启用');
+            expect(target.textContent).toContain('概率未启用');
+
+            toggle.checked = true;
+            toggle.dispatchEvent(new Event('change'));
+            await vi.waitFor(() => expect(runtime.state.currentDraft.useProbability).toBe(true));
+            const enabledProbability = target.querySelector('[data-field="probability"]');
+            expect(enabledProbability.disabled).toBe(false);
+            enabledProbability.value = '77';
+            enabledProbability.dispatchEvent(new Event('input'));
+            await runtime.saveCurrentDraft();
+            expect(host._store.MyLore.entries[1]).toMatchObject({ useProbability: true, probability: 77 });
+            expect(host._store.MyLore.entries[1]).not.toHaveProperty('groupWeight');
+        }
+        finally { dispose(); target.remove(); }
+    });
+
+    it('saves only useProbability when toggling probability off on a sparse entry', async () => {
+        const target = document.body.appendChild(document.createElement('div'));
+        const host = createMockHost();
+        host._store.MyLore.entries[1] = {
+            uid: 1, comment: '默认开启概率', key: [], keysecondary: [], selective: false,
+            content: '正文', constant: false, disable: false, order: 100,
+        };
+        const runtime = new WorldInfoEditorRuntime(host);
+        const dispose = mountWorldInfoEditorPage(target, { runtime, enabled: true, setEnabled: vi.fn() });
+        try {
+            await vi.waitFor(() => expect(target.querySelector('[data-control="use-probability"]')).not.toBeNull());
+            const toggle = target.querySelector('[data-control="use-probability"]');
+            expect(toggle.checked).toBe(true);
+            expect(target.querySelector('[data-field="probability"]').disabled).toBe(false);
+            toggle.checked = false;
+            toggle.dispatchEvent(new Event('change'));
+            await vi.waitFor(() => expect(runtime.state.currentDraft.useProbability).toBe(false));
+            expect(target.querySelector('[data-field="probability"]').disabled).toBe(true);
+            await runtime.saveCurrentDraft();
+            expect(host._store.MyLore.entries[1].useProbability).toBe(false);
+            expect(host._store.MyLore.entries[1]).not.toHaveProperty('probability');
+            expect(host._store.MyLore.entries[1]).not.toHaveProperty('groupWeight');
+        }
+        finally { dispose(); target.remove(); }
+    });
+
+    it('updates source labels and shows a notice on CHAT_CHANGED without replacing a dirty draft', async () => {
+        const target = document.body.appendChild(document.createElement('div'));
+        const host = createMockHost();
+        host.activeWorldInfoBindings.mockReturnValue([{ name: 'MyLore', source: 'character' }]);
+        const runtime = new WorldInfoEditorRuntime(host);
+        const dispose = mountWorldInfoEditorPage(target, { runtime, enabled: true, setEnabled: vi.fn() });
+        try {
+            await vi.waitFor(() => expect(target.querySelector('.wie-select option')?.textContent).toContain('[当前角色] MyLore'));
+            runtime.updateDraftField('comment', '未保存的草稿标题');
+            host.activeWorldInfoBindings.mockReturnValue([{ name: 'MyLore', source: 'chat' }]);
+            host.emitHostEvent('CHAT_CHANGED');
+            await vi.waitFor(() => expect(target.querySelector('.feature-notice')?.textContent).toContain('聊天已切换，来源标记已更新'));
+            expect(target.querySelector('.wie-select option').textContent).toContain('[当前聊天] MyLore');
+            expect(runtime.state.currentDraft.comment).toBe('未保存的草稿标题');
+            expect(runtime.state.dirty).toBe(true);
+        }
+        finally { runtime.cancelTimer(); dispose(); target.remove(); }
     });
 
     it('saves a dirty draft before returning to the list on mobile', async () => {
