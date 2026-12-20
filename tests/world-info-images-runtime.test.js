@@ -36,8 +36,17 @@ describe('WorldInfoImagesRuntime entry images', () => {
                 throw new Error('not found');
             return blobs.get(key);
         });
+        host.storeDeleteBlob = vi.fn(async (table, key) => { blobs.delete(key); });
+        host.storeListBlobKeys = vi.fn(async () => [...blobs.keys()]);
         host._blobs = blobs;
         return host;
+    }
+
+    function deferred() {
+        let resolve;
+        let reject;
+        const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+        return { promise, resolve, reject };
     }
 
     it('binds an uploaded image to the entry draft and keeps it through save', async () => {
@@ -81,6 +90,92 @@ describe('WorldInfoImagesRuntime entry images', () => {
         runtime.cancelTimer();
     });
 
+    it('does not write a blob when the target entry changes during image preparation', async () => {
+        const host = imageHost();
+        const runtime = new WorldInfoImagesRuntime(host);
+        await runtime.init();
+        const bytesReady = deferred();
+        const file = {
+            type: 'image/png',
+            arrayBuffer: () => bytesReady.promise,
+        };
+        const pending = runtime.bindEntryImageFromFile(file);
+        await runtime.createEntry();
+        bytesReady.resolve(PNG_BYTES.buffer.slice(PNG_BYTES.byteOffset, PNG_BYTES.byteOffset + PNG_BYTES.byteLength));
+        await expect(pending).rejects.toThrow(/切换/);
+        expect(host.storeSetBlob).not.toHaveBeenCalled();
+        expect(host._blobs.size).toBe(0);
+        expect(runtime.state.currentDraft.extensions).toBeUndefined();
+        runtime.cancelTimer();
+    });
+
+    it('does not write a blob when the target entry changes while importing from URL', async () => {
+        const host = imageHost();
+        const runtime = new WorldInfoImagesRuntime(host);
+        await runtime.init();
+        const responseReady = deferred();
+        const fetchImpl = vi.fn(() => responseReady.promise);
+        const pending = runtime.bindEntryImageFromUrl('https://images.invalid/a.png', fetchImpl);
+        await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalled());
+        await runtime.createEntry();
+        responseReady.resolve({
+            ok: true,
+            status: 200,
+            blob: async () => new Blob([PNG_BYTES], { type: 'image/png' }),
+        });
+        await expect(pending).rejects.toThrow(/切换/);
+        expect(host.storeSetBlob).not.toHaveBeenCalled();
+        expect(host._blobs.size).toBe(0);
+        runtime.cancelTimer();
+    });
+
+    it('removes a newly written blob when the target changes during the store write', async () => {
+        const host = imageHost();
+        const storeGate = deferred();
+        const storeStarted = deferred();
+        host.storeSetBlob.mockImplementationOnce(async (table, key, data) => {
+            storeStarted.resolve();
+            await storeGate.promise;
+            host._blobs.set(key, data);
+        });
+        const runtime = new WorldInfoImagesRuntime(host);
+        await runtime.init();
+        const pending = runtime.bindEntryImageFromFile(new Blob([PNG_BYTES], { type: 'image/png' }));
+        await storeStarted.promise;
+        const key = host.storeSetBlob.mock.calls[0][1];
+        await runtime.createEntry();
+        storeGate.resolve();
+        await expect(pending).rejects.toThrow(/切换/);
+        expect(host.storeDeleteBlob).toHaveBeenCalledWith('world-info-images', key);
+        expect(host._blobs.has(key)).toBe(false);
+        expect(runtime.state.currentDraft.extensions).toBeUndefined();
+        runtime.cancelTimer();
+    });
+
+    it('keeps an existing shared blob when the target changes during a store write without a key list', async () => {
+        const host = imageHost();
+        delete host.storeListBlobKeys;
+        const runtime = new WorldInfoImagesRuntime(host);
+        await runtime.init();
+        const first = await runtime.bindEntryImageFromFile(new Blob([PNG_BYTES], { type: 'image/png' }));
+        expect(host._blobs.has(first.blobKey)).toBe(true);
+        const storeGate = deferred();
+        const storeStarted = deferred();
+        host.storeSetBlob.mockImplementationOnce(async (table, key, data) => {
+            storeStarted.resolve();
+            await storeGate.promise;
+            host._blobs.set(key, data);
+        });
+        const pending = runtime.bindEntryImageFromFile(new Blob([PNG_BYTES], { type: 'image/png' }));
+        await storeStarted.promise;
+        await runtime.createEntry();
+        storeGate.resolve();
+        await expect(pending).rejects.toThrow(/切换/);
+        expect(host.storeDeleteBlob).not.toHaveBeenCalled();
+        expect(host._blobs.has(first.blobKey)).toBe(true);
+        runtime.cancelTimer();
+    });
+
     it('reports a broken binding and a missing blob without breaking the entry', async () => {
         const host = imageHost();
         host._store.LoreChat.entries[1].extensions = { 'tt-toolkit': { image: { schemaVersion: 1 } } };
@@ -88,6 +183,7 @@ describe('WorldInfoImagesRuntime entry images', () => {
         await runtime.init();
         await runtime.refreshCurrentImagePreview();
         expect(runtime.state.currentImageError).toContain('结构异常');
+        expect(runtime.state.currentImageState).toBe('invalid');
         expect(runtime.getFilteredEntries()[0]).toMatchObject({ imageInvalid: true, hasImage: false });
 
         // 结构正常但存储里没有对应 Blob：只提示，正文与草稿仍可编辑。
@@ -97,7 +193,14 @@ describe('WorldInfoImagesRuntime entry images', () => {
         await runtime.discardDraft();
         await runtime.refreshCurrentImagePreview();
         expect(runtime.state.currentImageError).toContain('缺失');
+        expect(runtime.state.currentImageState).toBe('missing_blob');
         expect(runtime.state.currentDraft.content).toBe('正文');
+
+        // 缺失 Blob 的绑定仍可明确移除，移除后错误状态清空。
+        runtime.removeEntryImage();
+        expect(runtime.state.currentImageState).toBe('none');
+        expect(runtime.state.currentImageError).toBe('');
+        expect(runtime.state.currentDraft.extensions).toBeUndefined();
         runtime.cancelTimer();
     });
 });

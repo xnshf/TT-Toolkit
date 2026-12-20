@@ -4,6 +4,7 @@ import { captureFocus, restoreFocus } from '../../ui/focus-keep.js';
 import { createNoticeController, noticeBanner } from '../../ui/notice.js';
 import { confirmDanger } from '../../ui/confirm.js';
 import { searchField } from '../../ui/search-field.js';
+import { scrollIntoViewAboveKeyboard } from '../../ui/keyboard.js';
 import { errorMessage } from '../../kernel/errors.js';
 import { readEntryImageBindingSafe } from './schema.js';
 
@@ -50,6 +51,12 @@ export function mountWorldInfoImagesPage(target, props) {
     let listScrollTop = 0;
     let renderedUid = null;
     let renderedWorld = '';
+    // 焦点/输入变化只保留最新一次滚动避让，避免多个定时器争抢滚动位置。
+    let cancelScroll = null;
+    const scheduleScroll = (element, options) => {
+        cancelScroll?.();
+        cancelScroll = scrollIntoViewAboveKeyboard(element, options);
+    };
 
     const notices = createNoticeController(() => render());
     const run = createActionRunner({ notices, render, failureKind: 'warning' });
@@ -237,6 +244,8 @@ export function mountWorldInfoImagesPage(target, props) {
         }
 
         const { binding, invalid } = readEntryImageBindingSafe(draft);
+        const missingBlob = state.currentImageState === 'missing_blob';
+        const brokenBinding = invalid || state.currentImageState === 'invalid';
         const fileInput = h('input', {
             type: 'file', accept: 'image/png,image/jpeg,image/webp',
             disabled: busy, className: 'wie-image-file', attrs: control('file'),
@@ -284,7 +293,8 @@ export function mountWorldInfoImagesPage(target, props) {
                 ),
                 h('div', { className: 'wie-image-actions wii-empty-actions' },
                     actionButton('选择本地图片', openFilePicker, { className: 'secondary', disabled: busy }),
-                    invalid ? actionButton('清除异常绑定', () => runtime.removeEntryImage(), { className: 'danger-button', disabled: busy }) : null,
+                    brokenBinding ? actionButton('清除异常绑定', () => runtime.removeEntryImage(), { className: 'danger-button', disabled: busy })
+                        : missingBlob ? actionButton('移除图片绑定', () => runtime.removeEntryImage(), { className: 'danger-button', disabled: busy }) : null,
                 ),
             );
         }
@@ -302,7 +312,11 @@ export function mountWorldInfoImagesPage(target, props) {
             placeholder: binding ? '描述图片中的人物外貌、服饰、场景细节或需要模型注意的视觉特征…' : '请先在左侧绑定或导入图片，再填写随图描述…',
             attrs: { ...control('description'), 'aria-label': '图片描述（随图片发送给模型）' },
         });
-        description.addEventListener('input', () => runtime.setImageDescription(description.value));
+        description.addEventListener('input', () => {
+            runtime.setImageDescription(description.value);
+            scheduleScroll(description, { delay: 60 });
+        });
+        description.addEventListener('focus', () => scheduleScroll(description));
 
         const triggerSummary = draft.constant ? '常驻激活' : (draft.key ?? []).length ? `触发词：${draft.key.join('、')}` : '未设置触发词';
         const contextDetails = h('details', {
@@ -339,7 +353,7 @@ export function mountWorldInfoImagesPage(target, props) {
             contextDetails,
             h('div', { className: 'wii-editor' },
                 h('div', { className: 'wii-media-card' },
-                    h('div', { className: 'wii-section-head' }, h('strong', { text: '图片资源' }), h('small', { text: binding ? '已保存为扩展本地资源' : '本地上传或 URL 导入' })),
+                    h('div', { className: 'wii-section-head' }, h('strong', { text: '图片资源' }), h('small', { text: binding ? (missingBlob ? '绑定有效但本地图片缺失' : '已保存为扩展本地资源') : '本地上传或 URL 导入' })),
                     preview,
                     h('div', { className: 'wii-url-box' },
                         h('span', { className: 'wii-field-label', text: '从网络 URL 导入为本地副本' }),
@@ -455,6 +469,8 @@ export function mountWorldInfoImagesPage(target, props) {
     void run(() => runtime.init());
     return () => {
         disposed = true;
+        cancelScroll?.();
+        cancelScroll = null;
         target.removeEventListener('paste', onPaste);
         target.classList.remove('wii-host');
         unsubscribe();

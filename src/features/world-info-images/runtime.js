@@ -9,7 +9,7 @@ export class WorldInfoImagesRuntime extends WorldInfoEditorRuntime {
         this.images = new WorldInfoImageRuntime(host, log);
         this.previewToken = 0;
         Object.assign(this.state, {
-            currentImagePreviewUrl: null, currentImageError: '', imageBusy: false,
+            currentImagePreviewUrl: null, currentImageError: '', currentImageState: 'none', imageBusy: false,
         });
     }
 
@@ -30,6 +30,7 @@ export class WorldInfoImagesRuntime extends WorldInfoEditorRuntime {
     setEntry(uid) {
         this.state.currentImagePreviewUrl = null;
         this.state.currentImageError = '';
+        this.state.currentImageState = 'none';
         super.setEntry(uid);
         void this.refreshCurrentImagePreview();
     }

@@ -71,7 +71,7 @@
 .wii-mini-tag.disabled { border-color: var(--ttk-danger); background: var(--ttk-danger-soft); color: var(--ttk-text); }
 
 /* 右侧图片与描述编辑工作区 */
-.wii-detail-pane { min-width: 0; min-height: 0; overflow-y: auto; padding: 14px 16px 20px; display: flex; flex-direction: column; gap: 14px; background: var(--ttk-bg); container: wii-detail / inline-size; }
+.wii-detail-pane { min-width: 0; min-height: 0; overflow-y: auto; padding: 14px 16px calc(20px + var(--ttk-keyboard-inset, 0px)); display: flex; flex-direction: column; gap: 14px; background: var(--ttk-bg); container: wii-detail / inline-size; }
 .wii-mobile-bar { display: none; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--ttk-border); }
 .wii-mobile-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 
@@ -90,6 +90,7 @@
 /* 双卡片编辑区 */
 .wii-editor { display: grid; grid-template-columns: minmax(220px, 44%) minmax(0, 1fr); gap: 14px; align-items: start; }
 .wii-media-card, .wii-desc-card { display: flex; flex-direction: column; gap: 10px; padding: 13px; border: 1px solid var(--ttk-border); border-radius: var(--ttk-radius-md); background: var(--ttk-panel); min-width: 0; }
+.wii-desc-card { padding-bottom: calc(13px + var(--ttk-keyboard-inset, 0px)); }
 .wii-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .wii-section-head strong { font-size: 13.5px; }
 .wii-section-head small { color: var(--ttk-muted); font-size: 11.5px; }

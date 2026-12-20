@@ -6,7 +6,10 @@ import {
     parseEntryImageBinding,
     readEntryImageBinding,
 } from './schema.js';
-import { compressImageBytes } from './compress.js';
+import { IMAGE_COMPRESS_LIMITS, compressImageForImport, readImageDimensions } from './compress.js';
+import { fetchImageBlobFromUrl, validateImageImportUrl } from './url-import.js';
+
+export { validateImageImportUrl };
 
 const SUPPORTED_GENERATION_TYPES = new Set(['normal', 'regenerate', 'swipe', 'continue']);
 // 新导入只接受可压缩的静态格式：GIF 会被宿主或服务端转成静帧，且动画无法降采样，直接拒绝。
@@ -71,10 +74,15 @@ export async function prepareImageBlobBinding(blob) {
         throw new ToolkitError('WORLD_INFO_IMAGE_UNSUPPORTED_MIME', '仅支持有效的 PNG、JPEG 或 WebP 图片。');
     if (!IMPORTABLE_IMAGE_MIME_TYPES.has(detectedMimeType))
         throw new ToolkitError('WORLD_INFO_IMAGE_UNSUPPORTED_MIME', '不支持 GIF：无法降采样动画，且会被转成静态帧。请改用 PNG、JPEG 或 WebP。');
+    if (bytes.byteLength > IMAGE_COMPRESS_LIMITS.maxSourceBytes)
+        throw new ToolkitError('WORLD_INFO_IMAGE_TOO_LARGE', '图片文件过大，超过导入大小上限，请先压缩或缩小后再导入。');
+    const dimensions = readImageDimensions(bytes, detectedMimeType);
+    if (dimensions && dimensions.width * dimensions.height > IMAGE_COMPRESS_LIMITS.maxSourcePixels)
+        throw new ToolkitError('WORLD_INFO_IMAGE_TOO_LARGE', '图片像素尺寸过大，超过解码上限，请先缩小后再导入。');
 
     // 压缩发生在内容寻址之前：blobKey 基于压缩后的字节，存储、预览和请求体共用同一份数据。
-    // 无法解码/编码（极旧环境或异常图片）时退回原始字节，不阻塞导入。
-    const compressed = await compressImageBytes(bytes, detectedMimeType);
+    // 优先在 Worker 中压缩；无法解码/编码（极旧环境或异常图片）或超时时退回原始字节，不阻塞导入。
+    const compressed = await compressImageForImport(bytes, detectedMimeType);
     const storedBytes = compressed?.bytes ?? bytes;
     const mimeType = compressed?.mimeType && Object.hasOwn(ALLOWED_IMAGE_MIME_TYPES, compressed.mimeType)
         ? compressed.mimeType
@@ -103,39 +111,8 @@ export async function prepareImageBlobBinding(blob) {
     };
 }
 
-export function validateImageImportUrl(rawUrl) {
-    const trimmed = String(rawUrl ?? '').trim();
-    if (!trimmed)
-        throw new ToolkitError('WORLD_INFO_IMAGE_URL_INVALID', '请输入图片 URL。');
-    let parsed;
-    try {
-        parsed = new URL(trimmed);
-    }
-    catch {
-        throw new ToolkitError('WORLD_INFO_IMAGE_URL_INVALID', '图片 URL 格式无效。');
-    }
-    if (!['http:', 'https:'].includes(parsed.protocol))
-        throw new ToolkitError('WORLD_INFO_IMAGE_URL_INVALID', '图片 URL 只支持 http 或 https 协议。');
-    if (parsed.username || parsed.password)
-        throw new ToolkitError('WORLD_INFO_IMAGE_URL_INVALID', '图片 URL 不得包含内嵌凭据。');
-    return parsed.toString();
-}
-
-export async function fetchImageFromUrl(rawUrl, fetchImpl = globalThis.fetch) {
-    const url = validateImageImportUrl(rawUrl);
-    if (typeof fetchImpl !== 'function')
-        throw new ToolkitError('WORLD_INFO_IMAGE_FETCH_UNAVAILABLE', '当前环境不支持网络下载图片。');
-    let response;
-    try {
-        response = await fetchImpl(url);
-    }
-    catch {
-        throw new ToolkitError('WORLD_INFO_IMAGE_FETCH_FAILED', '图片 URL 下载失败（网络异常或跨域限制），请改用本地文件导入。');
-    }
-    if (!response?.ok) {
-        throw new ToolkitError('WORLD_INFO_IMAGE_FETCH_FAILED', `图片 URL 下载失败（HTTP ${response?.status ?? '未知'}），请改用本地文件导入。`);
-    }
-    const blob = await response.blob();
+export async function fetchImageFromUrl(rawUrl, fetchImpl = globalThis.fetch, options = {}) {
+    const blob = await fetchImageBlobFromUrl(rawUrl, fetchImpl, options);
     return prepareImageBlobBinding(blob);
 }
 
@@ -276,17 +253,81 @@ export class WorldInfoImageRuntime {
             dispose();
     }
 
+    prepareImageBlob(blob) {
+        return prepareImageBlobBinding(blob);
+    }
+
+    prepareImageFromUrl(rawUrl, fetchImpl, options) {
+        return fetchImageFromUrl(rawUrl, fetchImpl, options);
+    }
+
+    // 准备阶段（压缩/下载）不落库；调用方确认目标后再写入。内容寻址 key 已存在时不重写。
+    // 写入期间目标变化仅在确认 key 为本次新建时删除，已有或无法确认的共享 Blob 一律保留。
+    async storePreparedImage(prepared, { validateTarget = null } = {}) {
+        validateTarget?.();
+        const table = WORLD_INFO_IMAGE_TABLE;
+        const key = prepared.binding.blobKey;
+        let existedBefore = null;
+        if (typeof this.host.storeListBlobKeys === 'function') {
+            try {
+                const keys = await this.host.storeListBlobKeys(table);
+                if (Array.isArray(keys))
+                    existedBefore = keys.includes(key);
+            }
+            catch {
+                existedBefore = null;
+            }
+        }
+        validateTarget?.();
+        if (existedBefore === true)
+            return prepared;
+        await this.host.storeSetBlob(table, key, prepared.blob);
+        try {
+            validateTarget?.();
+        }
+        catch (error) {
+            if (existedBefore === false)
+                await this.removeNewBlobAfterTargetChange(table, key);
+            throw error;
+        }
+        return prepared;
+    }
+
+    async removeNewBlobAfterTargetChange(table, key) {
+        if (typeof this.host.storeDeleteBlob !== 'function')
+            return;
+        try {
+            await this.host.storeDeleteBlob(table, key);
+        }
+        catch {
+            this.log?.warn('image.orphan_cleanup_failed', {
+                data: {
+                    operation: 'world_info_image.commit',
+                    stage: 'cleanup_new_blob',
+                    reasonCode: 'WORLD_INFO_IMAGE_ORPHAN_CLEANUP_FAILED',
+                    result: 'orphan_left',
+                    recoveryAction: 'manual_cleanup_not_available',
+                },
+            });
+        }
+    }
+
+    logImageStored(prepared, operation) {
+        const event = operation === 'world_info_image.import_url' ? 'image.imported_url' : 'image.saved';
+        this.log?.info(event, { data: this.imageLogData(operation, prepared) });
+    }
+
     async saveImageBlob(blob) {
-        const prepared = await prepareImageBlobBinding(blob);
-        await this.host.storeSetBlob(WORLD_INFO_IMAGE_TABLE, prepared.binding.blobKey, prepared.blob);
-        this.log?.info('image.saved', { data: this.imageLogData('world_info_image.save', prepared) });
+        const prepared = await this.prepareImageBlob(blob);
+        await this.storePreparedImage(prepared);
+        this.logImageStored(prepared, 'world_info_image.save');
         return prepared;
     }
 
     async importImageFromUrl(rawUrl, fetchImpl) {
-        const prepared = await fetchImageFromUrl(rawUrl, fetchImpl);
-        await this.host.storeSetBlob(WORLD_INFO_IMAGE_TABLE, prepared.binding.blobKey, prepared.blob);
-        this.log?.info('image.imported_url', { data: this.imageLogData('world_info_image.import_url', prepared) });
+        const prepared = await this.prepareImageFromUrl(rawUrl, fetchImpl);
+        await this.storePreparedImage(prepared);
+        this.logImageStored(prepared, 'world_info_image.import_url');
         return prepared;
     }
 

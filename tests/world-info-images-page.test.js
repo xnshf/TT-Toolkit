@@ -1,7 +1,30 @@
-import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountWorldInfoImagesPage } from '../src/features/world-info-images/page.js';
 import { WorldInfoImagesRuntime } from '../src/features/world-info-images/runtime.js';
 import { featureRegistrations } from '../src/features/registry.js';
+
+const originalInnerHeight = Object.getOwnPropertyDescriptor(globalThis, 'innerHeight');
+
+function setViewportHeight(cssHeight) {
+    Object.defineProperty(globalThis, 'visualViewport', {
+        value: { height: cssHeight, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+        configurable: true,
+        writable: true,
+    });
+}
+
+afterEach(() => {
+    if (originalInnerHeight)
+        Object.defineProperty(globalThis, 'innerHeight', originalInnerHeight);
+    delete globalThis.visualViewport;
+    document.body.replaceChildren();
+});
+
+function cssRules(css) {
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    return [...stripped.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match => ({ selectors: match[1].split(',').map(s => s.trim()), body: match[2] }));
+}
 
 function createHost() {
     let world = { entries: { 1: { uid: 1, comment: '圣殿', content: 'user 的原始设定' } } };
@@ -85,6 +108,84 @@ describe('independent world info images feature', () => {
             expect(document.activeElement).toBe(search);
             expect(target.querySelectorAll('.wii-card')).toHaveLength(1);
         } finally { unmount(); target.remove(); }
+    });
+
+    it('offers removal for a valid binding whose blob is missing, and clears the error after removal', async () => {
+        const host = createHost();
+        const binding = {
+            schemaVersion: 1, blobKey: `img-${'c'.repeat(64)}.png`, mimeType: 'image/png', sizeBytes: 8, description: '旧描述',
+        };
+        await host.saveWorldInfo('Lore', {
+            entries: { 1: { uid: 1, comment: '圣殿', content: '正文', extensions: { 'tt-toolkit': { image: binding } } } },
+        });
+        const runtime = new WorldInfoImagesRuntime(host);
+        const target = document.createElement('div');
+        document.body.append(target);
+        const unmount = mountWorldInfoImagesPage(target, { runtime, enabled: true, setEnabled: vi.fn() });
+        try {
+            await vi.waitFor(() => expect(target.textContent).toContain('缺失'));
+            expect(target.querySelector('.wie-image-thumb')).toBeNull();
+            const remove = [...target.querySelectorAll('button')].find(button => button.textContent === '移除图片绑定');
+            expect(remove).toBeTruthy();
+            remove.click();
+            await vi.waitFor(() => expect(target.textContent).not.toContain('缺失'));
+            expect([...target.querySelectorAll('button')].some(button => button.textContent === '移除图片绑定')).toBe(false);
+            expect(target.querySelector('textarea').disabled).toBe(true);
+            expect(runtime.state.currentImageError).toBe('');
+            const save = [...target.querySelectorAll('button')].find(button => button.textContent === '保存图片设置');
+            save.click();
+            await vi.waitFor(async () => {
+                const world = await host.loadWorldInfoFresh();
+                expect(world.entries[1].extensions).toBeUndefined();
+            });
+        } finally { unmount(); target.remove(); }
+    });
+
+    it('scrolls the description above the soft keyboard on focus and input', async () => {
+        const host = createHost();
+        const binding = {
+            schemaVersion: 1, blobKey: `img-${'b'.repeat(64)}.png`, mimeType: 'image/png', sizeBytes: 8, description: '旧描述',
+        };
+        await host.saveWorldInfo('Lore', {
+            entries: { 1: { uid: 1, comment: '圣殿', content: '正文', extensions: { 'tt-toolkit': { image: binding } } } },
+        });
+        await host.storeSetBlob('world-info-images', binding.blobKey, imageFile());
+        const runtime = new WorldInfoImagesRuntime(host);
+        const target = document.createElement('div');
+        document.body.append(target);
+        const unmount = mountWorldInfoImagesPage(target, { runtime, enabled: true, setEnabled: vi.fn() });
+        try {
+            await vi.waitFor(() => expect(target.querySelector('[data-control="description"]').disabled).toBe(false));
+            const pane = target.querySelector('.wii-detail-pane');
+            Object.defineProperty(pane, 'scrollHeight', { value: 1200, configurable: true });
+            Object.defineProperty(pane, 'clientHeight', { value: 200, configurable: true });
+            pane.style.overflowY = 'auto';
+            const textarea = target.querySelector('[data-control="description"]');
+            Object.defineProperty(globalThis, 'innerHeight', { value: 400, configurable: true, writable: true });
+            setViewportHeight(240);
+            textarea.getBoundingClientRect = () => ({ top: 100 - pane.scrollTop, bottom: 320 - pane.scrollTop, left: 0, right: 100, width: 100, height: 220 });
+            vi.useFakeTimers();
+            try {
+                textarea.focus();
+                vi.advanceTimersByTime(800);
+                expect(pane.scrollTop).toBe(92);
+
+                pane.scrollTop = 0;
+                textarea.value = '新的描述';
+                textarea.dispatchEvent(new Event('input', { bubbles: true }));
+                vi.advanceTimersByTime(800);
+                expect(pane.scrollTop).toBe(92);
+            }
+            finally { vi.useRealTimers(); }
+        }
+        finally { unmount(); target.remove(); }
+    });
+
+    it('reserves keyboard inset space in the detail pane and description card styles', () => {
+        const rules = cssRules(readFileSync('src/features/world-info-images/style.css', 'utf8'));
+        const hasInset = rule => /padding(?:-bottom|-block-end)?\s*:[^;]*var\(--ttk-keyboard-inset/.test(rule.body);
+        expect(rules.filter(rule => rule.selectors.includes('.wii-detail-pane')).some(hasInset)).toBe(true);
+        expect(rules.filter(rule => rule.selectors.includes('.wii-desc-card')).some(hasInset)).toBe(true);
     });
 
     it('injects images without loading the world info editor and stops when disabled', async () => {
