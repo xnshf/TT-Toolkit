@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildChatExportPlan } from '../src/features/chat-exporter/model.js';
+import { serializeChatDocument } from '../src/features/chat-exporter/serialize.js';
 import { mountChatExporterPage } from '../src/features/chat-exporter/ChatExporterPage.js';
 import { createDefaultExportSettings } from '../src/features/chat-exporter/schema.js';
+import { projectConversationSnapshot } from '../src/kernel/chat-projection.js';
 
 const identity = { stableId: 'chat-1', ref: { kind: 'character' } };
+const user = mes => ({ is_user: true, is_system: false, name: 'User', mes });
+const assistant = mes => ({ is_user: false, is_system: false, name: 'AI', mes });
 const messages = [
     { is_user: true, is_system: false, name: 'User', mes: 'question' },
     { is_user: false, is_system: false, name: 'AI', mes: 'answer' },
@@ -15,8 +19,9 @@ function button(target, text) {
 
 function pageRuntime(settings = createDefaultExportSettings(), snapshotMessages = messages) {
     const snapshot = { identity, messages: snapshotMessages };
-    const plan = buildChatExportPlan(snapshot, settings, { start: 1, end: snapshotMessages.length });
-    const model = { identity: plan.identity, items: plan.entries, stats: plan.projectionStats };
+    const projected = projectConversationSnapshot(snapshot);
+    const plan = buildChatExportPlan(snapshot, settings, { start: 1, end: projected.items.length });
+    const model = { identity: plan.identity, items: projected.items, stats: plan.projectionStats };
     const state = { active: true, busy: false, stale: false, settings, model, currentPlan: null, status: '已读取', error: '' };
     return {
         state,
@@ -146,6 +151,35 @@ describe('chat exporter page', () => {
         expect(runtime.downloaded).not.toHaveBeenCalled();
         finish({ status: 'saved', mode: 'mobile-native', message: '导出成功。' });
         await vi.waitFor(() => expect(target.textContent).toContain('导出成功'));
+        dispose();
+    });
+
+    it('previews the same markdown-escaped body that serialization writes', async () => {
+        const runtime = pageRuntime(createDefaultExportSettings(), [user('# Head\n---')]);
+        const { target, dispose } = mount(runtime);
+        await preview(target);
+        const body = [...target.querySelectorAll('article pre')].at(-1).textContent;
+        expect(body).toBe('\\# Head\n\\---');
+        expect(serializeChatDocument(runtime.state.currentPlan, { title: 'Doc', format: 'markdown' })).toContain(body);
+        dispose();
+    });
+
+    it('discloses range-excluded system and tool floors in preview and confirmation', async () => {
+        const runtime = pageRuntime(createDefaultExportSettings(), [
+            user('question'),
+            { is_system: true, is_user: false, mes: 'system', extra: { type: 'generic' } },
+            null,
+            { is_user: false, is_system: false, name: 'AI', mes: 'answer' },
+        ]);
+        const { target, dispose } = mount(runtime);
+        await preview(target);
+        expect(target.textContent).toContain('范围内 system 排除');
+        expect(target.textContent).toContain('原始索引 1：明确 system 楼层');
+
+        button(target, '保存文档').click();
+        await vi.waitFor(() => expect(document.body.textContent).toContain('确认跳过有风险的消息'));
+        expect(document.body.textContent).toContain('所选范围内另有 1 个明确 system/tool 楼层被排除');
+        expect(document.body.textContent).toContain('原始索引 1：明确 system 楼层');
         dispose();
     });
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildChatExportPlan } from '../src/features/chat-exporter/model.js';
 import { includeWithRules } from '../src/features/chat-exporter/rules.js';
 import { createDefaultExportSettings, parseExportSettings } from '../src/features/chat-exporter/schema.js';
-import { chatDocumentFilename, serializeChatDocument } from '../src/features/chat-exporter/serialize.js';
+import { chatDocumentFilename, escapeMarkdownBody, formatMessageBody, serializeChatDocument } from '../src/features/chat-exporter/serialize.js';
 
 const identity = { stableId: 'chat-1', ref: { kind: 'character' } };
 const user = (mes, extra = {}) => ({ is_user: true, is_system: false, name: 'U*ser', mes, extra });
@@ -120,8 +120,44 @@ describe('chat export plan and serializers', () => {
         const snapshot = { identity, messages: [user('# Head\r\n\n~~~md\n# code\n~~~  '), assistant('answer')] };
         const plan = buildChatExportPlan(snapshot, settings, { start: 1, end: 2 });
         expect(serializeChatDocument(plan, { title: ' My\nTitle ', format: 'markdown' })).toBe(
-            '# My Title\n\n## 消息 1\n\n> **U\\*ser**\n\n# Head\r\n\n~~~md\n# code\n~~~  \n\n## 消息 2\n\n> **AI**\n\nanswer\n',
+            '# My Title\n\n## 消息 1\n\n> **U\\*ser**\n\n\\# Head\r\n\n\\~\\~\\~md\n\\# code\n\\~\\~\\~  \n\n## 消息 2\n\n> **AI**\n\nanswer\n',
         );
+    });
+
+    it('escapes markdown block structure in bodies and keeps text output raw', () => {
+        const body = [
+            '# Heading', '---', '> quote', '| a | b |', '| --- | --- |', '1. item', '```md', '# code', '```',
+        ].join('\n');
+        expect(escapeMarkdownBody(body)).toBe([
+            '\\# Heading', '\\---', '\\> quote', '| a | b |', '\\| \\-\\-\\- \\| \\-\\-\\- \\|', '1\\. item', '\\`\\`\\`md', '\\# code', '\\`\\`\\`',
+        ].join('\n'));
+        expect(formatMessageBody(body, 'text')).toBe(body);
+        const plan = buildChatExportPlan({ identity, messages: [assistant(body)] }, createDefaultExportSettings(), { start: 1, end: 1 });
+        const document = serializeChatDocument(plan, { title: 'Doc', format: 'markdown' });
+        expect(document).toContain(formatMessageBody(body, 'markdown'));
+        expect(plan.items[0].text).toBe(body);
+    });
+
+    it('lists excluded system and tool floors inside the selected range with raw indices', () => {
+        const snapshot = { identity, messages: [
+            { is_system: false, is_user: false, mes: 'sys0', extra: { type: 'generic' } },
+            user('u1'),
+            { role: 'tool', mes: 'tool0' },
+            assistant('a1'),
+            { is_system: true, is_user: false, mes: 'sys1', extra: { uses_system_ui: true } },
+            assistant('a2'),
+        ] };
+        const full = buildChatExportPlan(snapshot, createDefaultExportSettings(), { start: 1, end: 3 });
+        expect(full.excludedInRange).toEqual([
+            { absoluteIndex: 0, role: 'system', reason: 'system-type' },
+            { absoluteIndex: 2, role: 'tool', reason: 'tool-role' },
+            { absoluteIndex: 4, role: 'system', reason: 'system-ui' },
+        ]);
+        expect(full.stats).toMatchObject({ excludedInRangeMessages: 3, excludedInRangeSystemMessages: 2, excludedInRangeToolMessages: 1 });
+        const firstOnly = buildChatExportPlan(snapshot, createDefaultExportSettings(), { start: 1, end: 1 });
+        expect(firstOnly.excludedInRange.map(item => item.absoluteIndex)).toEqual([]);
+        const middleRange = buildChatExportPlan(snapshot, createDefaultExportSettings(), { start: 2, end: 3 });
+        expect(middleRange.excludedInRange.map(item => item.absoluteIndex)).toEqual([4]);
     });
 
     it('supports anonymous plain text and sanitized timestamped filenames', () => {

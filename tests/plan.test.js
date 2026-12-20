@@ -230,6 +230,18 @@ describe('operation plan', () => {
         const plan = buildOperationPlan({ identity, messages: [assistant(['<x>all</x>'])] }, settings, { mode: 'manual', keep: 0, progress: createDefaultProgress() });
         expect(plan.changes[0]?.emptySwipeIndexes).toEqual([0]);
     });
+    it('distinguishes an empty message body from empty swipe candidates', () => {
+        const settings = createDefaultSettings();
+        settings.assistant.rules.push({ id: 'r', enabled: true, start: '<x>', end: '</x>' });
+        const plan = buildOperationPlan({ identity, messages: [
+            { is_user: false, mes: '<x>all</x>' },
+            assistant(['<x>all</x>', 'keep']),
+        ] }, settings, { mode: 'manual', keep: 0, progress: createDefaultProgress() });
+        expect(plan.changes.map(change => [change.messageIndex, change.emptySwipeIndexes])).toEqual([
+            [0, [null]],
+            [1, [0]],
+        ]);
+    });
     it('skips empty-result floors in auto mode, advances the watermark, and lists them for manual review', () => {
         const settings = createDefaultSettings();
         settings.deleteNativeReasoning = false;

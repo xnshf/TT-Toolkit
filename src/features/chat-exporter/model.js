@@ -1,10 +1,45 @@
 import { projectConversationSnapshot } from '../../kernel/chat-projection.js';
+import { classifyMessage } from '../../kernel/chat-messages.js';
 import { ToolkitError } from '../../kernel/errors.js';
 import { parseExportSettings } from './schema.js';
 import { excludeWithRules, includeWithRules } from './rules.js';
 
+function isRecord(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function roleIncluded(role, filter) {
     return filter === 'all' || filter === role || role === 'unknown';
+}
+
+function excludedReason(raw, role) {
+    const extra = isRecord(raw.extra) ? raw.extra : {};
+    if (role === 'tool')
+        return raw.role === 'tool' ? 'tool-role' : 'tool-invocations';
+    return extra.uses_system_ui === true ? 'system-ui' : 'system-type';
+}
+
+function excludedInRange(snapshot, model, start, end) {
+    const fullRange = start === 1 && end === model.items.length;
+    const from = fullRange ? 0 : model.items[start - 1].absoluteIndex;
+    const to = fullRange ? snapshot.messages.length - 1 : model.items[end - 1].absoluteIndex;
+    const excluded = [];
+    for (let absoluteIndex = from; absoluteIndex <= to; absoluteIndex += 1) {
+        const raw = snapshot.messages[absoluteIndex];
+        if (!isRecord(raw))
+            continue;
+        let role;
+        try {
+            role = classifyMessage(raw, absoluteIndex);
+        }
+        catch {
+            continue;
+        }
+        if (role !== 'system' && role !== 'tool')
+            continue;
+        excluded.push({ absoluteIndex, role, reason: excludedReason(raw, role) });
+    }
+    return excluded;
 }
 
 function enabledRules(roleSettings) {
@@ -68,6 +103,7 @@ export function buildChatExportPlan(snapshot, settingsInput, rangeInput) {
         throw new ToolkitError('INVALID_RANGE', `导出范围必须满足 1 ≤ 起始楼层 ≤ 截止楼层 ≤ ${model.items.length}`, {
             start, end, totalMessages: model.items.length, field: 'range', sourceLocation: 'chat-exporter/model.js',
         });
+    const excluded = excludedInRange(snapshot, model, start, end);
     const sourceItems = model.items
         .slice(start - 1, end)
         .filter(item => roleIncluded(item.role, settings.roleFilter));
@@ -100,6 +136,7 @@ export function buildChatExportPlan(snapshot, settingsInput, rangeInput) {
         range: { start, end },
         settings,
         sourceItems,
+        excludedInRange: excluded,
         entries,
         items,
         warnings,
@@ -107,6 +144,9 @@ export function buildChatExportPlan(snapshot, settingsInput, rangeInput) {
         stats: {
             rangedMessages: end - start + 1,
             roleFilteredMessages: sourceItems.length,
+            excludedInRangeMessages: excluded.length,
+            excludedInRangeSystemMessages: excluded.filter(item => item.role === 'system').length,
+            excludedInRangeToolMessages: excluded.filter(item => item.role === 'tool').length,
             exportedMessages: items.length,
             skippedMessages: entries.length - items.length,
             unreadableSkippedMessages: entries.filter(item => item.skipReason === 'unreadable').length,

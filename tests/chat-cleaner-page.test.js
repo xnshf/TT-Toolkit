@@ -114,6 +114,58 @@ describe('chat cleaner high-risk actions', () => {
         expect(target.textContent).toContain('请重新扫描后再永久提交');
     });
 
+    it('does not read chat progress while disabled and loads it after enabling', async () => {
+        const cleaner = runtime();
+        const target = document.createElement('div');
+        const setEnabled = vi.fn(async () => undefined);
+        const dispose = mountChatCleanerPage(target, { runtime: cleaner, enabled: false, setEnabled });
+        try {
+            expect(cleaner.loadProgress).not.toHaveBeenCalled();
+            expect(target.textContent).toContain('启用前不会读取聊天');
+            button(target, '运行状态').click();
+            expect(target.textContent).toContain('功能启用后读取');
+            expect(button(target, '重置当前聊天断点').disabled).toBe(true);
+
+            const master = target.querySelector('[data-control="master"]');
+            master.checked = true;
+            master.dispatchEvent(new Event('change'));
+            await vi.waitFor(() => expect(cleaner.loadProgress).toHaveBeenCalledOnce());
+        }
+        finally {
+            dispose();
+        }
+    });
+
+    it('labels empty message bodies and empty swipe candidates separately in confirmation', async () => {
+        const cleaner = runtime();
+        const plan = cleaner.state.currentPlan;
+        plan.changes = [
+            { messageIndex: 0, bodyPatches: [{ swipeIndex: null, before: '<x>all</x>', after: '' }], reasoningPatches: [], emptySwipeIndexes: [null] },
+            { messageIndex: 1, bodyPatches: [{ swipeIndex: 1, before: '<x>all</x>', after: '' }], reasoningPatches: [], emptySwipeIndexes: [1] },
+        ];
+        plan.stats.changedMessages = 2;
+        const target = document.createElement('div');
+        document.body.append(target);
+        const dispose = mountChatCleanerPage(target, { runtime: cleaner, enabled: true, setEnabled: vi.fn() });
+        try {
+            button(target, '扫描并预览').click();
+            await vi.waitFor(() => expect(button(target, '永久提交清洗').disabled).toBe(false));
+            expect(target.textContent).toContain('楼层 0 的消息正文将变为空字符串');
+            expect(target.textContent).toContain('楼层 1 候选 2 将变为空字符串');
+
+            button(target, '永久提交清洗').click();
+            await vi.waitFor(() => expect(document.body.textContent).toContain('确认保存空正文与空候选'));
+            expect(document.body.textContent).toContain('本次将保存为空字符串');
+            expect(document.body.textContent).not.toContain('空 swipe');
+            button(document.body, '确认永久提交').click();
+            await vi.waitFor(() => expect(cleaner.commitManual).toHaveBeenCalledWith(true, plan));
+        }
+        finally {
+            dispose();
+            target.remove();
+        }
+    });
+
     it('keeps focus, caret and scroll when a save notice expires during rule editing', async () => {
         vi.useFakeTimers();
         const wrapper = document.createElement('div');

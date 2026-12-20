@@ -5,6 +5,7 @@ import { confirmDanger } from '../../ui/confirm.js';
 import { createNoticeController, noticeBanner } from '../../ui/notice.js';
 import { createActionRunner } from '../../ui/run-action.js';
 import { unsavedChangesGuard } from '../../ui/leave-guard.js';
+import { formatMessageBody } from './serialize.js';
 
 const PAGE_SIZE = 20;
 const TABS = [['export', '导出'], ['rules', '规则设置']];
@@ -21,12 +22,28 @@ function settingRow(title, description, control) {
     );
 }
 
+function excludedReasonLabel(reason) {
+    const labels = {
+        'system-type': '明确 system 楼层（extra.type 系统消息类型）',
+        'system-ui': '明确 system 楼层（extra.uses_system_ui）',
+        'tool-role': '明确 tool 楼层（role: tool）',
+        'tool-invocations': '明确 tool 楼层（extra.tool_invocations）',
+    };
+    return labels[reason] ?? '明确 system/tool 楼层';
+}
+
+function excludedFloorText(item) {
+    return `原始索引 ${item.absoluteIndex}：${excludedReasonLabel(item.reason)}`;
+}
+
 function statsGrid(plan) {
     const values = [
         ['历史楼层', plan.projectionStats.totalMessages],
         ['对话楼层', plan.projectionStats.conversationMessages],
         ['明确 system 排除', plan.projectionStats.excludedSystemMessages],
         ['tool 排除', plan.projectionStats.excludedToolMessages],
+        ['范围内 system 排除', plan.stats.excludedInRangeSystemMessages],
+        ['范围内 tool 排除', plan.stats.excludedInRangeToolMessages],
         ['范围内', plan.stats.rangedMessages],
         ['角色过滤后', plan.stats.roleFilteredMessages],
         ['最终导出', plan.stats.exportedMessages],
@@ -215,7 +232,7 @@ export function mountChatExporterPage(target, props) {
         end.addEventListener('input', () => { view.rangeEnd = end.value; markDirty(); });
         root.append(h('section', { className: 'page-section exporter-controls' },
             settingRow('文档标题', '仅用于本次文档和文件名，不写入持久设置。', title),
-            settingRow('文件格式', 'Markdown 为默认格式；正文字符不会被重新排版。', format),
+            settingRow('文件格式', 'Markdown 为默认格式；正文结构标记会被转义，纯文本原样输出。', format),
             settingRow('角色过滤', '过滤发生在规则处理之前。', roleFilter),
             settingRow('匿名说话者', '只把角色标签改为“用户/助手”，绝不替换正文。', anonymous),
             h('div', { className: 'exporter-range' },
@@ -253,14 +270,25 @@ export function mountChatExporterPage(target, props) {
         root.append(statsGrid(plan));
         if (plan.warnings.length)
             root.append(callout(plan.warnings.map(item => item.message).join('\n'), 'warning'));
+        if (plan.excludedInRange?.length) {
+            root.append(h('details', { className: 'callout warning', open: true },
+                h('summary', { text: `所选范围内有 ${plan.excludedInRange.length} 个被排除的 system/tool 楼层（不写入文件）` }),
+                h('ul', {}, plan.excludedInRange.map(item => h('li', { text: excludedFloorText(item) }))),
+            ));
+        }
         root.append(h('div', { className: 'feature-action-bar' },
             h('span', { text: `已预览 ${plan.stats.exportedMessages} 条消息；保存不会修改聊天。` }),
             actionButton('保存文档', () => {
                 void run(async () => {
                     if (plan.requiresConfirmation) {
+                        const excluded = plan.excludedInRange ?? [];
+                        const excludedMessage = excluded.length
+                            ? ` 所选范围内另有 ${excluded.length} 个明确 system/tool 楼层被排除（不写入文件）：${excluded.map(excludedFloorText).join('；')}。`
+                            : '';
                         const confirmed = await confirmDanger(target.ownerDocument, {
                             title: '确认跳过有风险的消息',
-                            message: `预览包含 ${plan.stats.warningCount} 条警告，将跳过 ${plan.stats.skippedMessages} 条消息，其中 ${plan.stats.unreadableSkippedMessages} 条正文不可读。导出文件可能不完整，但不会修改原聊天。此文档不是聊天备份；需要完整记录时请先自行通过宿主备份。确定按当前预览继续保存吗？`,
+                            message: `预览包含 ${plan.stats.warningCount} 条警告，将跳过 ${plan.stats.skippedMessages} 条消息，其中 ${plan.stats.unreadableSkippedMessages} 条正文不可读。${excludedMessage}导出文件可能不完整，但不会修改原聊天。此文档不是聊天备份；需要完整记录时请先自行通过宿主备份。确定按当前预览继续保存吗？`,
+                            details: excluded.map(excludedFloorText),
                             confirmLabel: '确认并保存',
                             confirmClass: 'primary',
                         });
@@ -274,16 +302,20 @@ export function mountChatExporterPage(target, props) {
         const pageCount = Math.max(1, Math.ceil(plan.entries.length / PAGE_SIZE));
         view.page = Math.min(view.page, pageCount - 1);
         const entries = plan.entries.slice(view.page * PAGE_SIZE, (view.page + 1) * PAGE_SIZE);
-        root.append(h('div', { className: 'exporter-preview-list' }, entries.map(entry =>
-            h('article', { className: `exporter-preview-card${entry.included ? '' : ' skipped'}` },
+        root.append(h('div', { className: 'exporter-preview-list' }, entries.map(entry => {
+            const outputText = entry.included ? formatMessageBody(entry.text, plan.settings.format) : entry.originalText;
+            const changed = entry.included && entry.originalText !== outputText;
+            const status = !entry.included ? '将跳过' : !changed ? '原样' : entry.originalText !== entry.text ? '已处理' : '已转义';
+            return h('article', { className: `exporter-preview-card${entry.included ? '' : ' skipped'}` },
                 h('header', {},
                     h('strong', { text: `对话楼层 ${entry.conversationIndex} · ${entry.role === 'unknown' ? '角色未知' : entry.role === 'assistant' ? 'AI' : '用户'}` }),
-                    h('span', { text: entry.included ? (entry.originalText === entry.text ? '原样' : '已处理') : '将跳过' }),
+                    h('span', { text: status }),
                 ),
-                entry.originalText !== entry.text && entry.included
-                    ? h('div', { className: 'exporter-diff' }, h('pre', { text: entry.originalText }), h('pre', { text: entry.text }))
-                    : h('pre', { text: !entry.readable ? entry.issues.find(issue => issue.code !== 'MESSAGE_SWIPE_INVALID').message : entry.included ? entry.text : entry.originalText }),
-            ))));
+                changed
+                    ? h('div', { className: 'exporter-diff' }, h('pre', { text: entry.originalText }), h('pre', { text: outputText }))
+                    : h('pre', { text: !entry.readable ? entry.issues.find(issue => issue.code !== 'MESSAGE_SWIPE_INVALID').message : outputText }),
+            );
+        })));
         root.append(pagerBar({
             page: view.page,
             pageCount,

@@ -17,6 +17,35 @@ function settingRow(title, description, control) {
     );
 }
 
+function emptyDisclosures(plan) {
+    const bodies = [];
+    const candidates = [];
+    for (const change of plan?.changes ?? []) {
+        for (const swipeIndex of change.emptySwipeIndexes ?? []) {
+            if (swipeIndex === null)
+                bodies.push(change.messageIndex);
+            else
+                candidates.push({ messageIndex: change.messageIndex, swipeIndex });
+        }
+    }
+    return { bodies, candidates };
+}
+
+function emptySummary({ bodies, candidates }) {
+    const parts = [];
+    if (bodies.length)
+        parts.push(`楼层 ${bodies.join('、')} 的消息正文将变为空字符串`);
+    if (candidates.length)
+        parts.push(`${candidates.map(item => `楼层 ${item.messageIndex} 候选 ${item.swipeIndex + 1}`).join('、')} 将变为空字符串`);
+    return parts;
+}
+
+function emptyConfirmTitle({ bodies, candidates }) {
+    if (bodies.length && candidates.length)
+        return '确认保存空正文与空候选';
+    return bodies.length ? '确认保存空消息正文' : '确认保存空候选';
+}
+
 function flattenPlan(plan) {
     const items = [];
     for (const change of plan?.changes ?? []) {
@@ -70,6 +99,11 @@ export function mountChatCleanerPage(target, props) {
         render();
     };
     const notices = createNoticeController(requestRender);
+    const loadProgressIfEnabled = () => {
+        if (!view.enabled)
+            return;
+        void runtime.loadProgress().catch(() => undefined);
+    };
 
     // 规则草稿只在点“保存规则”时落盘；关闭工作台或切功能前必须问一次。
     props.setLeaveGuard?.(unsavedChangesGuard(target.ownerDocument, {
@@ -95,6 +129,7 @@ export function mountChatCleanerPage(target, props) {
                     void run(async () => {
                         await props.setEnabled(next);
                         view.enabled = next;
+                        loadProgressIfEnabled();
                     });
                 },
             },
@@ -154,11 +189,13 @@ export function mountChatCleanerPage(target, props) {
                     h('ul', {}, plan.warnings.map(message => h('li', { text: message }))),
                 ));
             }
-            const hasEmpty = plan.changes.some(change => change.emptySwipeIndexes.length > 0);
+            const empty = emptyDisclosures(plan);
+            const emptyParts = emptySummary(empty);
+            const hasEmpty = emptyParts.length > 0;
             const removedSwipes = plan.stats.removedSwipes ?? 0;
             const removedAgentStates = plan.stats.removedAgentStates ?? 0;
             if (hasEmpty)
-                section.append(callout('存在将变为空字符串的 swipe。提交时需要额外危险确认。', 'danger'));
+                section.append(callout(`本次将保存为空字符串：${emptyParts.join('；')}。提交时需要额外危险确认。`, 'danger'));
             const flattened = flattenPlan(plan);
             const pageCount = Math.max(1, Math.ceil(flattened.length / PAGE_SIZE));
             const chatStale = Boolean(runtime.state.stale);
@@ -172,8 +209,8 @@ export function mountChatCleanerPage(target, props) {
                 actionButton('永久提交清洗', () => {
                     void run(async () => {
                         const confirmed = await confirmDanger(target.ownerDocument, {
-                            title: hasEmpty ? '确认保存空 swipe' : '确认永久清洗',
-                            message: `将永久写回当前聊天。${hasEmpty ? '本批次包含将被保存为空字符串的候选。' : ''}${removedSwipes ? `将删除 ${removedSwipes} 个其它候选及其 swipe_info，仅保留当前候选。${removedAgentStates ? `将请求宿主清理 ${removedAgentStates} 个关联的 Agent 持久状态（群聊暂不支持）。` : ''}本工具不会发送 MESSAGE_SWIPE_DELETED 事件。` : ''}${plan.warnings.length ? `有 ${plan.warnings.length} 条警告，请核对上述局部遗漏后继续。` : ''}插件不提供备份或撤销，请先自行备份；删除内容只能从你自己的备份恢复。确定继续吗？`,
+                            title: hasEmpty ? emptyConfirmTitle(empty) : '确认永久清洗',
+                            message: `将永久写回当前聊天。${hasEmpty ? `本次将保存为空字符串：${emptyParts.join('；')}。` : ''}${removedSwipes ? `将删除 ${removedSwipes} 个其它候选及其 swipe_info，仅保留当前候选。${removedAgentStates ? `将请求宿主清理 ${removedAgentStates} 个关联的 Agent 持久状态（群聊暂不支持）。` : ''}本工具不会发送 MESSAGE_SWIPE_DELETED 事件。` : ''}${plan.warnings.length ? `有 ${plan.warnings.length} 条警告，请核对上述局部遗漏后继续。` : ''}插件不提供备份或撤销，请先自行备份；删除内容只能从你自己的备份恢复。确定继续吗？`,
                             confirmLabel: '确认永久提交',
                         });
                         if (!confirmed)
@@ -308,13 +345,13 @@ export function mountChatCleanerPage(target, props) {
         root.append(h('div', { className: 'page-section' },
             h('div', { className: 'status-card' }, h('strong', { text: '最近状态' }), h('p', { text: runtime.state.status })),
             h('div', { className: 'status-card' }, h('strong', { text: '当前聊天断点（绝对索引）' }), h('p', {
-                text: progress ? `AI 已处理至 ${progress.assistantThrough} · 用户已处理至 ${progress.userThrough} · ${progress.lastSuccessfulAt ?? '尚未成功清洗'}` : '尚未读取。',
+                text: !view.enabled ? '功能启用后读取当前聊天断点。' : progress ? `AI 已处理至 ${progress.assistantThrough} · 用户已处理至 ${progress.userThrough} · ${progress.lastSuccessfulAt ?? '尚未成功清洗'}` : '尚未读取。',
             })),
             h('div', { className: 'actions' },
                 actionButton('重置当前聊天断点', () => { void run(async () => {
                     const result = await runtime.resetProgress();
                     notices.show(runtime.state.status, result.localMirror ? 'success' : 'warning');
-                }); }, { className: 'secondary', dataset: { control: 'reset-progress' } }),
+                }); }, { className: 'secondary', dataset: { control: 'reset-progress' }, disabled: !view.enabled }),
                 actionButton('重置清洗设置', () => { void run(async () => { await runtime.resetSettings(); view.draft = structuredClone(runtime.state.settings); notices.show('聊天清洗设置已重置。', 'success'); }); }, { className: 'secondary', dataset: { control: 'reset-settings' } }),
             ),
         ));
@@ -359,7 +396,7 @@ export function mountChatCleanerPage(target, props) {
 
     const unsubscribe = runtime.subscribe(requestRender);
     render();
-    void runtime.loadProgress().catch(() => undefined);
+    loadProgressIfEnabled();
     return () => {
         notices.dispose();
         disposed = true;
