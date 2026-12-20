@@ -12,6 +12,12 @@ function noticeAdapter() {
     };
 }
 
+function deferred() {
+    let resolve, reject;
+    const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+    return { promise, resolve, reject };
+}
+
 describe('action runner', () => {
     it('renders once after a successful task and leaves no message', async () => {
         const { state, adapter } = noticeAdapter();
@@ -54,5 +60,33 @@ describe('action runner', () => {
         await run(async () => { throw new Error('no chat'); });
         expect(notices.clear).toHaveBeenCalledTimes(1);
         expect(notices.show).toHaveBeenCalledWith('no chat', 'danger');
+    });
+
+    it('runs concurrent tasks independently without mutex and reports each outcome', async () => {
+        const { state, adapter } = noticeAdapter();
+        const render = vi.fn();
+        const run = createActionRunner({ notice: adapter, render, failureKind: 'warning' });
+        const first = deferred();
+        const second = deferred();
+        const firstRun = run(async () => {
+            await first.promise;
+            throw new Error('first failed');
+        });
+        const secondRun = run(async () => {
+            await second.promise;
+            throw new Error('second failed');
+        });
+        expect(render).not.toHaveBeenCalled();
+        first.resolve();
+        await firstRun;
+        expect(render).toHaveBeenCalledTimes(1);
+        expect(state.notice).toBe('first failed');
+        expect(state.kind).toBe('warning');
+        second.resolve();
+        await secondRun;
+        expect(render).toHaveBeenCalledTimes(2);
+        expect(state.notice).toBe('second failed');
+        expect(state.kind).toBe('warning');
+        expect(render).toHaveBeenCalledTimes(2);
     });
 });

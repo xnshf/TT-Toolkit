@@ -1,5 +1,6 @@
 import { actionButton, callout, featureHeader, featureTabs, h } from '../../ui/dom.js';
 import { captureFocus, restoreFocus } from '../../ui/focus-keep.js';
+import { createNoticeController, noticeBanner } from '../../ui/notice.js';
 import { searchField } from '../../ui/search-field.js';
 import { ToolkitError, errorMessage } from '../../kernel/errors.js';
 import { createActionRunner } from '../../ui/run-action.js';
@@ -32,7 +33,6 @@ export function mountPromptViewerPage(target, props) {
         itemStates: new Map(),
         snapshotKey: null,
         input: '',
-        notice: '',
         exporting: false,
     };
     let disposed = false;
@@ -48,12 +48,18 @@ export function mountPromptViewerPage(target, props) {
             clearTimeout(queryTimer);
         queryTimer = null;
     };
+    const notices = createNoticeController(() => {
+        if (disposed)
+            return;
+        if (composing) {
+            pendingRender = true;
+            return;
+        }
+        render();
+    });
 
     const run = createActionRunner({
-        notice: {
-            clear: () => { view.notice = ''; },
-            show: message => { view.notice = message; },
-        },
+        notices,
         render: () => render(),
     });
 
@@ -66,7 +72,7 @@ export function mountPromptViewerPage(target, props) {
             throw new ToolkitError('PROMPT_VIEWER_EXPORT_FAILED', '当前环境不支持剪贴板复制。');
         await navigator.clipboard.writeText(text);
         runtime.logExport(view.tab, 'copy', snapshot.items.length);
-        view.notice = '已复制实际发送的 messages 数组。';
+        notices.show('已复制实际发送的 messages 数组。', 'success');
     }
 
     async function downloadCurrent() {
@@ -82,7 +88,7 @@ export function mountPromptViewerPage(target, props) {
             const text = runtime.exportText(kind);
             const result = await props.exportFile(text, promptDocumentFilename(kind), 'text/plain;charset=utf-8');
             runtime.logExport(kind, 'download', snapshot.items.length, result.status);
-            view.notice = result.message;
+            notices.show(result.message, result.status === 'saved' ? 'success' : 'info');
         }
         catch (error) {
             runtime.fileFailed(error);
@@ -129,8 +135,9 @@ export function mountPromptViewerPage(target, props) {
         else if (info && !info.promptManagerReady) {
             root.append(callout(`宿主 PromptManager 尚不可用（${info.reason ?? '未知原因'}），暂时无法捕获或预测。`, 'warning'));
         }
-        if (view.notice)
-            root.append(callout(view.notice, 'success'));
+        const banner = noticeBanner(notices.current, () => notices.clear(true));
+        if (banner)
+            root.append(banner);
         if (runtime.state.error)
             root.append(callout(runtime.state.error, 'danger'));
         const snapshot = runtime.state.snapshot;
@@ -479,6 +486,7 @@ export function mountPromptViewerPage(target, props) {
         void runtime.refreshInfo();
     return () => {
         disposed = true;
+        notices.dispose();
         cancelPendingQuery();
         target.removeEventListener('compositionstart', onCompositionStart);
         target.removeEventListener('compositionend', onCompositionEnd);

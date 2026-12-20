@@ -185,7 +185,43 @@ describe('prompt viewer page rendering', () => {
         [...target.querySelectorAll('.prompt-toolbar button')].find(button => button.textContent === '复制提示词')?.click();
         await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('[system]\nexport-sent'));
         expect(viewRuntime.logExport).toHaveBeenCalledWith('sent', 'copy', 3);
+        await vi.waitFor(() => expect(target.querySelector('.feature-notice.success')).not.toBeNull());
+        const notice = target.querySelector('.feature-notice.success');
+        expect(notice.textContent).toContain('已复制');
+        expect(notice.querySelector('.notice-dismiss')).not.toBeNull();
+        notice.querySelector('.notice-dismiss').click();
+        expect(target.querySelector('.feature-notice')).toBeNull();
         dispose();
+    });
+
+    it('renders copy failures as danger notices instead of success styling', async () => {
+        const writeText = vi.fn(async () => { throw new Error('剪贴板写入失败'); });
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+        const { target, dispose } = mount(runtime());
+        [...target.querySelectorAll('.prompt-toolbar button')].find(button => button.textContent === '复制提示词')?.click();
+        await vi.waitFor(() => expect(target.querySelector('.feature-notice.danger')).not.toBeNull());
+        expect(target.querySelector('.feature-notice.success')).toBeNull();
+        expect(target.querySelector('.feature-notice').getAttribute('role')).toBe('alert');
+        expect(target.querySelector('.feature-notice').textContent).toContain('剪贴板写入失败');
+        dispose();
+    });
+
+    it('expires success feedback automatically through the notice controller', async () => {
+        vi.useFakeTimers();
+        try {
+            const writeText = vi.fn(async () => undefined);
+            Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+            const { target, dispose } = mount(runtime());
+            [...target.querySelectorAll('.prompt-toolbar button')].find(button => button.textContent === '复制提示词')?.click();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(target.querySelector('.feature-notice.success')).not.toBeNull();
+            await vi.advanceTimersByTimeAsync(4500);
+            expect(target.querySelector('.feature-notice')).toBeNull();
+            dispose();
+        }
+        finally {
+            vi.useRealTimers();
+        }
     });
 });
 
@@ -209,6 +245,10 @@ describe('prompt viewer host downloads', () => {
         clickDownload(target);
         await vi.waitFor(() => expect(viewRuntime.logExport).toHaveBeenCalledWith('sent', 'download', 3, 'cancelled'));
         await vi.waitFor(() => expect(target.textContent).toContain('已取消导出'));
+        const notice = target.querySelector('.feature-notice');
+        expect(notice?.classList.contains('info')).toBe(true);
+        expect(notice?.classList.contains('success')).toBe(false);
+        expect(notice?.querySelector('.notice-dismiss')).not.toBeNull();
         dispose();
     });
 
@@ -220,6 +260,9 @@ describe('prompt viewer host downloads', () => {
         await vi.waitFor(() => expect(target.textContent).toContain('宿主导出中止'));
         expect(viewRuntime.fileFailed).toHaveBeenCalledWith(error);
         expect(viewRuntime.logExport).not.toHaveBeenCalled();
+        const notice = target.querySelector('.feature-notice.danger');
+        expect(notice?.textContent).toContain('宿主导出中止');
+        expect(target.querySelector('.feature-notice.success')).toBeNull();
         dispose();
     });
 

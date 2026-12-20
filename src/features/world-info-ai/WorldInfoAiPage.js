@@ -1,5 +1,6 @@
 import { actionButton, callout, featureHeader, h } from '../../ui/dom.js';
 import { searchField } from '../../ui/search-field.js';
+import { createNoticeController, noticeBanner } from '../../ui/notice.js';
 import { captureFocus, restoreFocus } from '../../ui/focus-keep.js';
 import { confirmDanger } from '../../ui/confirm.js';
 import { unsavedChangesGuard } from '../../ui/leave-guard.js';
@@ -26,11 +27,10 @@ export function mountWorldInfoAiPage(target, props) {
     const view = {
         enabled: props.enabled, draft: null, draftWorld: '', data: null, saved: '',
         settings: null, savedSettings: '', filter: '', scope: 'mounted', selection: new Set(),
-        notice: '', noticeKind: '', preview: null, batchThreshold: '0.7',
+        preview: null, batchThreshold: '0.7',
         working: false, switching: false, exporting: false, stale: false, entryErrors: {}, settingsErrors: {},
     };
-    let disposed = false;
-    let pendingFocus = null;
+    let disposed = false; let pendingFocus = null;
     const dirty = () => Boolean(view.draft && snapshot(view.draft) !== view.saved);
     const settingsDirty = () => Boolean(view.settings && snapshot(view.settings) !== view.savedSettings);
     function updateDirtyIndicators() {
@@ -48,8 +48,7 @@ export function mountWorldInfoAiPage(target, props) {
         h('span', { text: label }), node,
         error ? h('small', { className: 'world-ai-field-error', text: error, attrs: { role: 'alert' } }) : null);
     const control = (tag, key, properties = {}) => h(tag, { ...properties, dataset: { control: key } });
-    const notice = (message, kind = '') => { view.notice = message; view.noticeKind = kind; };
-
+    const notices = createNoticeController(() => { if (!disposed) render(); }); const notice = (message, kind = 'success') => notices.show(message, kind);
     // 条目配置与全局设置各有一个保存按钮；任一未保存就在离开前问一次。
     props.setLeaveGuard?.(unsavedChangesGuard(target.ownerDocument, {
         isDirty: () => dirty() || settingsDirty(),
@@ -149,7 +148,7 @@ export function mountWorldInfoAiPage(target, props) {
             message: '刷新将重新读取当前世界书并放弃本页草稿。已保存配置不受影响。' })) return;
         await runtime.refreshWorlds();
         loadDraft();
-        notice(runtime.state.error ? '世界书列表已刷新，当前世界书读取失败。' : '世界书列表已刷新，已重新读取当前世界书草稿。');
+        notice(runtime.state.error ? '世界书列表已刷新，当前世界书读取失败。' : '世界书列表已刷新，已重新读取当前世界书草稿。', runtime.state.error ? 'warning' : 'success');
     }
     async function exportCurrentDraft() {
         if (view.exporting) return;
@@ -158,7 +157,7 @@ export function mountWorldInfoAiPage(target, props) {
         try {
             const result = await runtime.exportConfig(clone(config));
             if (result?.status === 'saved') notice('已导出决策配置，不包含模型密钥。');
-            else if (result?.status === 'cancelled') notice('已取消导出决策配置，未写入文件。');
+            else if (result?.status === 'cancelled') notice('已取消导出决策配置，未写入文件。', 'info');
             else throw new Error('宿主导出结果无法确认，请检查目标位置后再重试。');
         }
         finally { view.exporting = false; }
@@ -206,7 +205,7 @@ export function mountWorldInfoAiPage(target, props) {
             message: `将发送当前聊天的最近上下文、常驻背景正文及接管条件到所选模型服务 URL（在“设置 / 模型服务”查看），模型：${preset?.model ?? '未选择'}。可能产生费用；测试不注入正文，不自动保存，不在后台重复测试。${draft ? `仅“${view.draftWorld}”使用本次未保存草稿。` : '按当前聊天已挂载世界书的已保存配置测试；未保存输入不参与。'}`,
             confirmLabel: '确认发送并测试', confirmClass: 'primary' })) return;
         if (disposed) return;
-        notice(draft ? '正在测试未保存草稿（不保存、不注入）。' : '正在测试已保存配置（不注入）。');
+        notice(draft ? '正在测试未保存草稿（不保存、不注入）。' : '正在测试已保存配置（不注入）。', 'info');
         render();
         if (draft) requireCurrentWorld();
         if (draft) await runtime.testConditions(config);
@@ -242,7 +241,7 @@ export function mountWorldInfoAiPage(target, props) {
         const eligible = new Set(sortedEntries(view.data).filter(isAiModeEligible).map(entry => String(entry.uid)));
         const matches = Object.entries(config.entries).filter(([uid]) => eligible.has(uid));
         view.preview = { world, matches, skipped: Object.keys(config.entries).length - matches.length };
-        notice('导入已解析；请核对 UID 对应的条目与条件，再应用到草稿。');
+        notice('导入已解析；请核对 UID 对应的条目与条件，再应用到草稿。', 'info');
     }
 
     function settingsSection() {
@@ -473,7 +472,7 @@ export function mountWorldInfoAiPage(target, props) {
             runtime.state.warning ? callout(runtime.state.warning, 'warning') : null,
             runtime.state.error ? callout(runtime.state.error, 'warning') : null,
             view.stale ? callout('世界书已被其它操作修改，当前草稿未写入。请点击“重读当前世界书”重新载入并核对。', 'warning') : null,
-            view.notice ? h('div', { className: `callout ${view.noticeKind}`, text: view.notice, attrs: { role: 'status' } }) : null,
+            noticeBanner(notices.current, () => notices.clear(true)),
             runtime.state.status ? h('p', { className: 'world-ai-help', text: runtime.state.status }) : null,
             dirty() && runtime.state.selectedWorld !== view.draftWorld ? callout(`宿主选择已改变；保留“${view.draftWorld}”草稿。请重新选择世界书，确认放弃草稿后继续。`, 'warning') : null,
             activeSection(), settingsSection(), roundsSection(), entriesSection(),
@@ -496,5 +495,5 @@ export function mountWorldInfoAiPage(target, props) {
     const unsubscribe = runtime.subscribe(update);
     render();
     void run(async () => { await runtime.refreshWorlds(); update(); });
-    return () => { disposed = true; unsubscribe(); target.replaceChildren(); };
+    return () => { disposed = true; notices.dispose(); unsubscribe(); target.replaceChildren(); };
 }

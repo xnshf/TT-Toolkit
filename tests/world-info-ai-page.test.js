@@ -124,6 +124,28 @@ describe('decision activation management', () => {
         expect(target.querySelector('[data-detail="body-1"]').open).toBe(true);
         expect(target.textContent).toContain('Write failed; retry');
         expect(target.textContent).toContain('条目配置未保存');
+        const notice = target.querySelector('.feature-notice.warning');
+        expect(notice?.textContent).toContain('Write failed; retry');
+        expect(target.querySelector('.feature-notice.success')).toBeNull();
+    });
+
+    it('renders save success with a dismissible notice and keeps failure styling separate', async () => {
+        const { target, runtime } = await mount();
+        input(target, 'condition-1', 'updated condition');
+        click(target, '保存世界书配置');
+        await vi.waitFor(() => expect(runtime.saveConfig).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(target.querySelector('.feature-notice.success')).not.toBeNull());
+        const success = target.querySelector('.feature-notice.success');
+        expect(success.textContent).toContain('世界书配置已保存');
+        expect(success.querySelector('.notice-dismiss')).not.toBeNull();
+        success.querySelector('.notice-dismiss').click();
+        expect(target.querySelector('.feature-notice')).toBeNull();
+
+        runtime.saveConfig.mockRejectedValueOnce(new Error('写入失败'));
+        click(target, '保存世界书配置');
+        await vi.waitFor(() => expect(target.querySelector('.feature-notice.warning')).not.toBeNull());
+        expect(target.querySelector('.feature-notice.success')).toBeNull();
+        expect(target.querySelector('.feature-notice').textContent).toContain('写入失败');
     });
 
     it('prompts before switching dirty worlds, supports cancellation and then loads the chosen book', async () => {

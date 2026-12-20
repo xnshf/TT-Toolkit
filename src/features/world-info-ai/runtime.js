@@ -58,7 +58,11 @@ export class WorldInfoAiRuntime {
     async activate() {
         if (this.active) return;
         try {
-            this.disposers.push(this.host.onHostEvent('GENERATION_STARTED', () => { this.clearTransaction(); this.cancelTest(); }));
+            this.disposers.push(this.host.onHostEvent('GENERATION_STARTED', (type, options, dryRun) => {
+                if (dryRun === true) return;
+                this.clearTransaction();
+                this.cancelTest();
+            }));
             this.disposers.push(this.host.onHostEvent('GENERATION_AFTER_COMMANDS', (type, params, dryRun) => this.armGeneration(type, params, dryRun)));
             this.disposers.push(this.host.subscribeWorldInfoEntriesLoaded(payload => this.processScan(payload), error => this.onContractError(error), { last: true }));
             this.disposers.push(this.host.onHostEvent('WORLDINFO_SCAN_DONE', payload => this.recordInjection(payload)));

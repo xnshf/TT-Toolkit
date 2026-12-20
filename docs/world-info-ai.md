@@ -24,7 +24,7 @@
 
 ## 生成生命周期与临时变更
 
-`GENERATION_STARTED` 清理旧事务；`GENERATION_AFTER_COMMANDS` 仅登记支持的 normal/regenerate/swipe/continue 生成身份，不提前付费请求。dry-run、`skipWIAN`、离线或尚未进入具体成员请求的群聊 wrapper 不登记请求。真正判定延迟到 `WORLDINFO_ENTRIES_LOADED`，此时普通发送的用户消息已入列。
+`GENERATION_STARTED` 仅在非 dry-run 生成开始时清理旧事务并取消在途手动测试；dry-run 组装（如提示词预测）不取消在途付费测试，也不会登记自动判定或提前请求。`GENERATION_AFTER_COMMANDS` 仅登记支持的 normal/regenerate/swipe/continue 生成身份，不提前付费请求。dry-run、`skipWIAN`、离线或尚未进入具体成员请求的群聊 wrapper 不登记请求。真正判定延迟到 `WORLDINFO_ENTRIES_LOADED`，此时普通发送的用户消息已入列。
 
 四组事件数组先经内核完整校验，再由末位监听器异步处理；申请末位不保证其它扩展后来不会重排。应用前后复验 stable ID、完整聊天 ref、生成角色 ID/头像、消息快照及目标条目；停止、结束、切换聊天和停用会取消或清理事务。非法事件、超时、网络/响应异常或过期结果不修改本轮数组，提示原生回退；下一轮重新校验。
 
@@ -40,7 +40,7 @@
 
 ## 导入、保存与重置
 
-配置导出不包含模型预设或密钥，文件名带本地时间戳 `world-info-decision-YYYYMMDD-HHMMSS.json`；按宿主返回的 `saved` / `cancelled` 分别提示“已导出”/“已取消导出”并各记 info / warn 日志，失败使用白名单导出失败日志，导出期间按钮禁用且不重复发起。导入格式 `tt-toolkit.world-info-decision.v1`，先预览按 UID 匹配的模式、条件和阈值，跳过未知 UID/不可接管条目；UID 相同不代表正文相同。明确应用后仅合并到当前草稿，不改变整书开关、不自动保存。
+配置导出不包含模型预设或密钥，文件名带本地时间戳 `world-info-decision-YYYYMMDD-HHMMSS.json`；按宿主返回的 `saved` / `cancelled` 分别提示“已导出”/“已取消导出”并各记 info / warn 日志，失败使用白名单导出失败日志，导出期间按钮禁用且不重复发起。页面提示统一由 `createNoticeController` 与 `noticeBanner` 管理：成功/信息提示自动过期，警告/危险提示保留到手动关闭；保存或测试失败按警告样式显示，取消导出按信息样式显示，不再复用成功样式。导入格式 `tt-toolkit.world-info-decision.v1`，先预览按 UID 匹配的模式、条件和阈值，跳过未知 UID/不可接管条目；UID 相同不代表正文相同。明确应用后仅合并到当前草稿，不改变整书开关、不自动保存。
 
 功能设置 key 仍为 `main/world-info-ai-settings-v1`，值为 schema 2；已知 v1 保留 `presetId` 并补齐新默认值。世界书字段仍为 `extensions["tt-toolkit"].worldInfoAiRouter`，schema 2 保存开关及 `{ mode, aiDescription, threshold }`；已知 v1 描述保留为条件、阈值迁移为 `null`。未知/损坏 schema 明确报错并提供对应重置，不猜测或静默覆盖；重置不依赖读回配置成功：若 `extensions` 或 `extensions["tt-toolkit"]` 不是对象，清理写入会删除损坏字段（保留可读的其它扩展与原生正文），清理后即使读回失败也移除回退记录并返回默认配置；若宿主拒绝写入或读回仍见残留配置，则显式报重置失败并提示需手动修复世界书 JSON 的边界。
 

@@ -567,6 +567,38 @@ describe('decision cache, manual tests and visible settings', () => {
         expect(log.info).toHaveBeenCalledWith('decision.test_cancelled', expect.any(Object));
     });
 
+    it('ignores dry-run generation starts so an in-flight paid test is not cancelled', async () => {
+        const { runtime, handlers, decisions, log } = setup();
+        await runtime.activate();
+        const work = deferred();
+        decisions.evaluate.mockReturnValue(work.promise);
+        const testing = runtime.testConditions();
+        await vi.waitFor(() => expect(decisions.evaluate).toHaveBeenCalledOnce());
+        handlers.GENERATION_STARTED('normal', {}, true);
+        work.resolve({ probabilities: new Map([[id(), 0.7]]) });
+        await testing;
+        expect(runtime.state.rounds).toHaveLength(1);
+        expect(runtime.state.rounds[0].type).toBe('test');
+        expect(runtime.state.testBusy).toBe(false);
+        expect(log.warn).not.toHaveBeenCalled();
+        expect(log.info).not.toHaveBeenCalledWith('decision.test_cancelled', expect.any(Object));
+    });
+
+    it('still cancels an in-flight manual test on a non-dry-run generation start', async () => {
+        const { runtime, handlers, decisions, log } = setup();
+        await runtime.activate();
+        const work = deferred();
+        decisions.evaluate.mockReturnValue(work.promise);
+        const testing = runtime.testConditions();
+        await vi.waitFor(() => expect(decisions.evaluate).toHaveBeenCalledOnce());
+        handlers.GENERATION_STARTED('normal', {}, false);
+        work.resolve({ probabilities: new Map([[id(), 0.7]]) });
+        await expect(testing).rejects.toMatchObject({ code: 'DECISION_CANCELLED' });
+        expect(runtime.state.rounds).toEqual([]);
+        expect(runtime.state.testBusy).toBe(false);
+        expect(log.info).toHaveBeenCalledWith('decision.test_cancelled', expect.any(Object));
+    });
+
     it('offers only System One presets, saves v2 settings and rejects chat-completion selections', async () => {
         const { runtime, host, decisions, arm, scan } = setup();
         await runtime.activate();
