@@ -2,12 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
     attachWorldEntryRefs,
     buildPromptItemView,
+    contentExcerpt,
     describeIdentifier,
     filterItems,
+    formatSnapshotCapturedAt,
     normalizeWorldPosition,
     projectWorldEntries,
     promptDocumentFilename,
-    rebuildChatMessages,
     serializePromptItems,
     stringifyContent,
 } from '../src/features/prompt-viewer/model.js';
@@ -105,15 +106,16 @@ describe('prompt viewer filtering and serialization', () => {
         expect(text).toBe('[system]\nSystem rules\n\n[user]\nAlpha question');
     });
 
-    it('rebuilds protocol messages including tool turns', () => {
-        const withTool = buildPromptItemView([
-            { identifier: 'tool-1', role: 'tool', content: '', tokens: 1, toolCalls: null },
-            { identifier: 'assistant-1', role: 'assistant', content: '', tokens: 1, toolCalls: [{ id: 'call' }] },
-        ]);
-        const messages = rebuildChatMessages(withTool);
-        expect(messages).toHaveLength(2);
-        expect(messages[0]).toMatchObject({ role: 'tool', tool_call_id: 'tool-1' });
-        expect(messages[1]).toMatchObject({ role: 'assistant', tool_calls: [{ id: 'call' }] });
+    it('excerpts long content around the query and formats capture time', () => {
+        const long = `start ${'x'.repeat(200)} needle ${'y'.repeat(200)} end`;
+        const excerpt = contentExcerpt(long, 'needle', 80);
+        expect(excerpt).toContain('needle');
+        expect(excerpt.length).toBeLessThan(long.length);
+        expect(contentExcerpt('short needle', 'needle', 80)).toBe('short needle');
+        const now = new Date(2026, 8, 13, 5, 6, 7).getTime();
+        expect(formatSnapshotCapturedAt(now - 5 * 60_000, now)).toMatch(/^捕获于 \d{2}:\d{2}:\d{2}（5 分钟前）$/);
+        expect(formatSnapshotCapturedAt(now, now)).toContain('刚刚');
+        expect(formatSnapshotCapturedAt(Number.NaN, now)).toBeNull();
     });
 
     it('builds protocol-shaped filenames', () => {

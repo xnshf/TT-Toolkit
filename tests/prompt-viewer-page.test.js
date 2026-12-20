@@ -13,7 +13,7 @@ function buildSnapshot(kind) {
     return {
         schemaVersion: 1,
         kind,
-        capturedAtMs: kind === 'sent' ? 1 : 2,
+        capturedAtMs: kind === 'sent' ? Date.now() - 5 * 60_000 : Date.now() - 60_000,
         generationType: 'normal',
         groupMemberLabel: null,
         assemblyRoundCount: 1,
@@ -23,7 +23,6 @@ function buildSnapshot(kind) {
         squashSystemMessages: false,
         items,
         worldEntries,
-        messages: [],
         tokenTotal: 10,
     };
 }
@@ -44,6 +43,9 @@ function runtime(overrides = {}) {
         snapshot: buildSnapshot('sent'),
         prediction: null,
         pendingUpdate: false,
+        generating: false,
+        snapshotStale: false,
+        predictionStale: false,
         settings: { schemaVersion: 1, defaultCollapsed: true },
         status: '已捕获最近一轮（3 条条目）。',
         error: '',
@@ -66,7 +68,7 @@ function runtime(overrides = {}) {
     };
 }
 
-function mount(viewRuntime, exportFile = vi.fn(async () => ({ status: 'started', mode: 'browser', message: '已发起下载，请查看系统默认下载位置。' }))) {
+function mount(viewRuntime, exportFile = vi.fn(async () => ({ status: 'saved', mode: 'host-download', message: '导出成功，宿主已完成文件导出。' }))) {
     const target = document.createElement('div');
     const dispose = mountPromptViewerPage(target, {
         enabled: true,
@@ -110,7 +112,7 @@ describe('prompt viewer page rendering', () => {
         dispose();
     });
 
-    it('filters by source and highlights search matches', () => {
+    it('filters by source and highlights search matches', async () => {
         const { target, dispose } = mount(runtime());
         const select = target.querySelector('.prompt-source-filter');
         select.value = 'chat-history';
@@ -124,9 +126,43 @@ describe('prompt viewer page rendering', () => {
         search.dispatchEvent(new Event('input'));
         // Typing must not replace the control: a detached input loses focus and cancels IME composition.
         expect(target.querySelector('.prompt-search-input')).toBe(search);
-        expect(target.querySelectorAll('.prompt-item')).toHaveLength(1);
+        await vi.waitFor(() => expect(target.querySelectorAll('.prompt-item')).toHaveLength(1));
         [...target.querySelectorAll('.prompt-toolbar button')].find(button => button.textContent === '全部展开')?.click();
         expect(target.querySelector('mark')?.textContent).toBe('Alpha');
+        dispose();
+    });
+
+    it('debounces search and truncates long search matches with an explicit expand action', async () => {
+        const longContent = `prefix ${'x'.repeat(3000)} needle tail`;
+        const viewRuntime = runtime();
+        viewRuntime.state.snapshot.items = buildPromptItemView([
+            { identifier: 'main', role: 'system', content: longContent, tokens: 5 },
+            { identifier: 'chatHistory-1', role: 'user', content: 'short one', tokens: 1 },
+            { identifier: 'chatHistory-2', role: 'assistant', content: 'short two', tokens: 1 },
+        ]);
+        const { target, dispose } = mount(viewRuntime);
+        const search = target.querySelector('.prompt-search-input');
+        search.value = 'needle';
+        search.dispatchEvent(new Event('input'));
+        expect(target.querySelectorAll('.prompt-item')).toHaveLength(3);
+        await vi.waitFor(() => expect(target.querySelectorAll('.prompt-item')).toHaveLength(1));
+        const body = target.querySelector('.prompt-item-body');
+        expect(body.textContent.length).toBeLessThan(longContent.length);
+        expect(target.querySelector('mark')?.textContent).toBe('needle');
+        [...target.querySelectorAll('button')].find(button => button.textContent === '展开全文')?.click();
+        expect(target.querySelector('.prompt-item-body')?.textContent).toBe(longContent);
+        dispose();
+    });
+
+    it('shows capture time, group member attribution and a stale warning', () => {
+        const viewRuntime = runtime();
+        viewRuntime.state.snapshot.groupMemberLabel = '群成员甲';
+        viewRuntime.state.snapshotStale = true;
+        const { target, dispose } = mount(viewRuntime);
+        expect(target.querySelector('.prompt-snapshot-meta')?.textContent).toContain('捕获于');
+        expect(target.querySelector('.prompt-snapshot-meta')?.textContent).toContain('5 分钟前');
+        expect(target.querySelector('.prompt-snapshot-meta')?.textContent).toContain('群聊成员：群成员甲');
+        expect(target.textContent).toContain('聊天内容已变更');
         dispose();
     });
 
@@ -161,8 +197,18 @@ describe('prompt viewer host downloads', () => {
         const { target, dispose, exportFile } = mount(viewRuntime);
         clickDownload(target);
         await vi.waitFor(() => expect(exportFile).toHaveBeenCalledWith('[system]\nexport-sent', expect.stringMatching(/^prompt-sent-.*\.txt$/), 'text/plain;charset=utf-8'));
-        await vi.waitFor(() => expect(target.textContent).toContain('已发起下载'));
-        expect(viewRuntime.logExport).toHaveBeenCalledWith('sent', 'download', 3, 'started');
+        await vi.waitFor(() => expect(target.textContent).toContain('导出成功'));
+        expect(viewRuntime.logExport).toHaveBeenCalledWith('sent', 'download', 3, 'saved');
+        dispose();
+    });
+
+    it('reports host cancellation with the cancelled outcome instead of a saved export', async () => {
+        const viewRuntime = runtime();
+        const exporter = vi.fn(async () => ({ status: 'cancelled', mode: 'host-download', message: '已取消导出。' }));
+        const { target, dispose } = mount(viewRuntime, exporter);
+        clickDownload(target);
+        await vi.waitFor(() => expect(viewRuntime.logExport).toHaveBeenCalledWith('sent', 'download', 3, 'cancelled'));
+        await vi.waitFor(() => expect(target.textContent).toContain('已取消导出'));
         dispose();
     });
 
@@ -203,6 +249,16 @@ describe('prompt viewer page prediction', () => {
         [...target.querySelectorAll('.prompt-prediction-actions button')].find(button => button.textContent === '预测')?.click();
         await vi.waitFor(() => expect(viewRuntime.predict).toHaveBeenCalledWith('hello world'));
         await vi.waitFor(() => expect(target.querySelectorAll('.prompt-item')).toHaveLength(3));
+        dispose();
+    });
+
+    it('disables prediction while the host reports an active generation', () => {
+        const viewRuntime = runtime();
+        viewRuntime.state.generating = true;
+        const { target, dispose } = mount(viewRuntime);
+        [...target.querySelectorAll('.feature-tabs button')].find(button => button.textContent === '预测')?.click();
+        const submit = [...target.querySelectorAll('.prompt-prediction-actions button')].find(button => button.textContent === '预测');
+        expect(submit.disabled).toBe(true);
         dispose();
     });
 

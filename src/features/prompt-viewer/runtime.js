@@ -4,7 +4,6 @@ import {
     attachWorldEntryRefs,
     buildPromptItemView,
     projectWorldEntries,
-    rebuildChatMessages,
     serializePromptItems,
     sumTokens,
 } from './model.js';
@@ -12,11 +11,18 @@ import { assertPromptSnapshot, createDefaultPromptViewerSettings, parsePromptVie
 
 const SETTINGS_KEY = 'prompt-viewer-settings-v1';
 const ALLOWED_GENERATION_TYPES = new Set(['normal', 'regenerate', 'swipe', 'continue']);
+const STALE_EVENTS = [
+    'MESSAGE_EDITED', 'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_UPDATED',
+    'MESSAGE_SWIPE_DELETED', 'MESSAGE_REASONING_EDITED', 'MESSAGE_REASONING_DELETED',
+];
 
 export class PromptViewerRuntime {
     mutable = {
         active: false,
         busy: false,
+        generating: false,
+        snapshotStale: false,
+        predictionStale: false,
         info: null,
         snapshot: null,
         prediction: null,
@@ -29,6 +35,7 @@ export class PromptViewerRuntime {
     listeners = new Set();
     notifyScheduled = false;
     unsubscribeEvents = null;
+    staleDisposers = [];
     generation = null;
     roundWorldEntries = [];
     predictionInFlight = false;
@@ -73,6 +80,7 @@ export class PromptViewerRuntime {
 
     async activate() {
         this.unsubscribeEvents?.();
+        this.clearStaleSubscriptions();
         this.unsubscribeEvents = this.host.subscribePromptViewerEvents({
             onGenerationStart: event => this.onGenerationStart(event),
             onGenerationSettled: round => {
@@ -90,6 +98,7 @@ export class PromptViewerRuntime {
                 sensitive: { error },
             }),
         });
+        this.subscribeStaleEvents();
         this.mutable.active = true;
         await this.refreshInfo();
         this.log.info('activated');
@@ -99,12 +108,16 @@ export class PromptViewerRuntime {
     async deactivate() {
         this.unsubscribeEvents?.();
         this.unsubscribeEvents = null;
+        this.clearStaleSubscriptions();
         this.generation = null;
         this.roundWorldEntries = [];
         this.predictionInFlight = false;
         this.predictionBuffer = null;
         this.mutable.active = false;
         this.mutable.busy = false;
+        this.mutable.generating = false;
+        this.mutable.snapshotStale = false;
+        this.mutable.predictionStale = false;
         this.mutable.snapshot = null;
         this.mutable.prediction = null;
         this.mutable.pendingUpdate = false;
@@ -131,18 +144,62 @@ export class PromptViewerRuntime {
             };
             this.mutable.error = errorMessage(error);
         }
+        if (this.mutable.active)
+            this.mutable.generating = this.hostGenerationActive();
         this.notify();
+    }
+
+    hostGenerationActive() {
+        if (typeof this.host?.isGenerationInProgress !== 'function')
+            return false;
+        try {
+            return this.host.isGenerationInProgress() === true;
+        }
+        catch {
+            return false;
+        }
+    }
+
+    subscribeStaleEvents() {
+        if (typeof this.host?.onHostEvent !== 'function')
+            return;
+        for (const name of STALE_EVENTS) {
+            try {
+                this.staleDisposers.push(this.host.onHostEvent(name, () => this.onChatContentChanged()));
+            }
+            catch {
+                // 过期提示是可选能力：宿主缺少该失效事件时不影响捕获与预测。
+            }
+        }
+    }
+
+    clearStaleSubscriptions() {
+        for (const dispose of this.staleDisposers.splice(0)) {
+            try {
+                dispose();
+            }
+            catch {
+                // 注销失败不阻塞停用。
+            }
+        }
     }
 
     onGenerationStart({ type, dryRun }) {
         if (dryRun)
             return;
+        const changed = !this.mutable.generating;
+        this.mutable.generating = true;
         if (!ALLOWED_GENERATION_TYPES.has(type)) {
             this.generation = null;
+            this.roundWorldEntries = [];
+            if (changed)
+                this.notify();
             return;
         }
         this.generation = { type, roundCount: 0 };
         this.roundWorldEntries = [];
+        if (changed)
+            this.notify();
         return this.generation;
     }
 
@@ -188,6 +245,8 @@ export class PromptViewerRuntime {
         const hadSnapshot = Boolean(this.mutable.snapshot);
         this.mutable.snapshot = snapshot;
         this.mutable.prediction = null;
+        this.mutable.snapshotStale = false;
+        this.mutable.predictionStale = false;
         this.mutable.pendingUpdate = hadSnapshot;
         this.mutable.status = `已捕获最近一轮（${snapshot.items.length} 条条目）。`;
         this.log.info('snapshot.captured', {
@@ -219,17 +278,39 @@ export class PromptViewerRuntime {
     onGenerationEnd() {
         this.generation = null;
         this.roundWorldEntries = [];
+        if (this.mutable.generating) {
+            this.mutable.generating = false;
+            this.notify();
+        }
+    }
+
+    onChatContentChanged() {
+        let changed = false;
+        if (this.mutable.snapshot && !this.mutable.snapshotStale) {
+            this.mutable.snapshotStale = true;
+            changed = true;
+        }
+        if (this.mutable.prediction && !this.mutable.predictionStale) {
+            this.mutable.predictionStale = true;
+            changed = true;
+        }
+        if (changed)
+            this.notify();
     }
 
     onChatChanged() {
         this.generation = null;
         this.roundWorldEntries = [];
+        this.mutable.generating = false;
         this.mutable.snapshot = null;
         this.mutable.prediction = null;
+        this.mutable.snapshotStale = false;
+        this.mutable.predictionStale = false;
         this.mutable.pendingUpdate = false;
         this.mutable.status = '当前聊天已切换，等待新的正文轮次。';
         this.log.info('chat.changed');
         this.notify();
+        void this.refreshInfo();
     }
 
     async createSnapshot({ kind, chat, generationType, worldEntries }) {
@@ -250,7 +331,6 @@ export class PromptViewerRuntime {
             squashSystemMessages: Boolean(raw.squashSystemMessages),
             items,
             worldEntries: projectedWorldEntries,
-            messages: rebuildChatMessages(items),
             tokenTotal: sumTokens(items),
         });
     }
@@ -258,8 +338,8 @@ export class PromptViewerRuntime {
     async predict(text) {
         if (this.mutable.busy || this.predictionInFlight)
             throw new ToolkitError('PROMPT_VIEWER_BUSY', '已有预测进行中。');
-        if (this.generation)
-            throw new ToolkitError('PROMPT_VIEWER_BUSY', '宿主正在生成，暂时不能预测。');
+        if (this.generation || this.mutable.generating || this.hostGenerationActive())
+            throw new ToolkitError('PROMPT_VIEWER_BUSY', '宿主正在生成或收尾，暂时不能预测。');
         const info = this.mutable.info;
         if (!info || info.mainApi !== 'openai')
             throw new ToolkitError('PROMPT_VIEWER_UNSUPPORTED_API', '当前不是聊天补全接口，无法预测。');
@@ -280,6 +360,7 @@ export class PromptViewerRuntime {
             }
             buffer.snapshot.assemblyRoundCount = buffer.roundCount || 1;
             this.mutable.prediction = buffer.snapshot;
+            this.mutable.predictionStale = false;
             this.mutable.status = `已完成预测（${buffer.snapshot.items.length} 条条目）。`;
             this.log.info('prediction.completed', {
                 data: {
@@ -338,8 +419,11 @@ export class PromptViewerRuntime {
     }
 
     logExport(kind, via, itemCount, outcome = 'copied') {
-        this.log.info(outcome === 'cancelled' ? 'export.cancelled' : 'exported', {
-            data: { format: 'txt', source: via, itemCount, kind, outcome },
+        const cancelled = outcome === 'cancelled';
+        const known = cancelled || outcome === 'saved' || outcome === 'copied';
+        const reported = known ? outcome : 'unknown';
+        this.log.info(cancelled ? 'export.cancelled' : 'exported', {
+            data: { format: 'txt', source: via, itemCount, kind, outcome: reported },
         });
     }
 

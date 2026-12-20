@@ -36,6 +36,8 @@ function setup(overrides = {}) {
             Object.assign(handlers, value);
             return vi.fn();
         }),
+        onHostEvent: vi.fn(() => vi.fn()),
+        isGenerationInProgress: vi.fn(() => false),
         ...overrides,
     };
     const runtime = new PromptViewerRuntime(host, logger());
@@ -67,6 +69,43 @@ describe('prompt viewer runtime capture', () => {
         expect(snapshot.items[0]).toMatchObject({ identifier: 'main', source: 'preset', label: 'Main Prompt' });
         expect(snapshot.worldEntries).toHaveLength(1);
         expect(snapshot.worldEntries[0]).toMatchObject({ world: 'Book', comment: '常驻', trigger: 'constant' });
+        expect(snapshot).not.toHaveProperty('messages');
+    });
+
+    it('records capture time and group member attribution without duplicating chat messages', async () => {
+        const { host, handlers, runtime } = setup();
+        host.promptViewerStatus.mockResolvedValue({ ...info, isGroup: true, characterName: 'Bob' });
+        await runtime.activate();
+        await captureSent(handlers);
+        expect(runtime.state.snapshot.capturedAtMs).toEqual(expect.any(Number));
+        expect(runtime.state.snapshot.groupMemberLabel).toBe('Bob');
+        expect(runtime.state.snapshot).not.toHaveProperty('messages');
+    });
+
+    it('marks snapshots stale after message edits and clears the mark on a new capture', async () => {
+        const events = {};
+        const { handlers, runtime } = setup({
+            onHostEvent: vi.fn((name, handler) => {
+                events[name] = handler;
+                return vi.fn();
+            }),
+        });
+        await runtime.activate();
+        await captureSent(handlers);
+        expect(runtime.state.snapshotStale).toBe(false);
+        events.MESSAGE_EDITED();
+        expect(runtime.state.snapshotStale).toBe(true);
+        await captureSent(handlers);
+        expect(runtime.state.snapshotStale).toBe(false);
+    });
+
+    it('refreshes live model and member info after switching chats', async () => {
+        const { host, handlers, runtime } = setup();
+        await runtime.activate();
+        expect(host.promptViewerStatus).toHaveBeenCalledOnce();
+        host.promptViewerStatus.mockResolvedValue({ ...info, characterName: 'New Name' });
+        handlers.onChatChanged();
+        await vi.waitFor(() => expect(runtime.state.info.characterName).toBe('New Name'));
     });
 
     it('ignores unsupported generation types and dry-run-only prompt events', async () => {
@@ -157,6 +196,18 @@ describe('prompt viewer runtime prediction', () => {
         await expect(runtime.predict('x')).rejects.toMatchObject({ code: 'PROMPT_VIEWER_UNSUPPORTED_API' });
     });
 
+    it('rejects prediction during uncaptured generation types and host-reported busy states', async () => {
+        const { handlers, runtime, host } = setup();
+        await runtime.activate();
+        handlers.onGenerationStart({ type: 'quiet', dryRun: false });
+        expect(runtime.state.generating).toBe(true);
+        await expect(runtime.predict('x')).rejects.toMatchObject({ code: 'PROMPT_VIEWER_BUSY' });
+        handlers.onGenerationEnded();
+        expect(runtime.state.generating).toBe(false);
+        host.isGenerationInProgress.mockReturnValue(true);
+        await expect(runtime.predict('x')).rejects.toMatchObject({ code: 'PROMPT_VIEWER_BUSY' });
+    });
+
     it('surfaces a prediction failure and keeps the runtime usable', async () => {
         const { runtime } = setup({ runPromptViewerDryRun: vi.fn(async () => { throw new Error('dry run failed'); }) });
         await runtime.activate();
@@ -186,11 +237,11 @@ describe('prompt viewer runtime settings and export', () => {
 
     it('logs download outcomes and normal cancellation without confusing them with copying', () => {
         const { runtime } = setup();
-        runtime.logExport('sent', 'download', 3, 'started');
+        runtime.logExport('sent', 'download', 3, 'saved');
         runtime.logExport('prediction', 'download', 2, 'cancelled');
         runtime.logExport('sent', 'copy', 3);
         expect(runtime.log.info).toHaveBeenCalledWith('export.cancelled', { data: expect.objectContaining({ kind: 'prediction', outcome: 'cancelled' }) });
-        expect(runtime.log.info).toHaveBeenCalledWith('exported', { data: expect.objectContaining({ source: 'download', outcome: 'started' }) });
+        expect(runtime.log.info).toHaveBeenCalledWith('exported', { data: expect.objectContaining({ source: 'download', outcome: 'saved' }) });
         expect(runtime.log.info).toHaveBeenCalledWith('exported', { data: expect.objectContaining({ source: 'copy', outcome: 'copied' }) });
     });
 

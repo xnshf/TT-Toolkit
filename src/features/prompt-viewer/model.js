@@ -217,13 +217,38 @@ export function sourceCounts(items) {
         .map(source => ({ source, label: SOURCE_LABELS[source], count: countBySource(items)[source] }));
 }
 
+const searchableTextCache = new WeakMap();
+const searchableLowerCache = new WeakMap();
+
+function cacheKey(item) {
+    return item && typeof item === 'object' ? item : null;
+}
+
 export function searchableText(item) {
-    return [
+    const key = cacheKey(item);
+    const cached = key ? searchableTextCache.get(key) : undefined;
+    if (cached !== undefined)
+        return cached;
+    const text = [
         item.label,
         item.identifier,
         item.name ?? '',
         stringifyContent(item.content),
     ].join('\n');
+    if (key)
+        searchableTextCache.set(key, text);
+    return text;
+}
+
+function searchableLowerText(item) {
+    const key = cacheKey(item);
+    const cached = key ? searchableLowerCache.get(key) : undefined;
+    if (cached !== undefined)
+        return cached;
+    const lower = searchableText(item).toLocaleLowerCase();
+    if (key)
+        searchableLowerCache.set(key, lower);
+    return lower;
 }
 
 export function filterItems(items, { source = 'all', query = '' } = {}) {
@@ -233,8 +258,36 @@ export function filterItems(items, { source = 'all', query = '' } = {}) {
             return false;
         if (!needle)
             return true;
-        return searchableText(item).toLocaleLowerCase().includes(needle);
+        return searchableLowerText(item).includes(needle);
     });
+}
+
+export function contentExcerpt(content, query = '', limit = 1200) {
+    const text = String(content ?? '');
+    const max = Math.max(32, Number.isFinite(limit) ? Math.floor(limit) : 1200);
+    if (text.length <= max)
+        return text;
+    const needle = String(query ?? '').trim().toLocaleLowerCase();
+    const index = needle ? text.toLocaleLowerCase().indexOf(needle) : -1;
+    if (index < 0)
+        return `${text.slice(0, max)}…`;
+    const start = Math.max(0, Math.min(text.length - max, index - Math.floor(max / 3)));
+    const end = Math.min(text.length, start + max);
+    return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
+}
+
+export function formatSnapshotCapturedAt(capturedAtMs, nowMs = Date.now()) {
+    if (!Number.isFinite(capturedAtMs))
+        return null;
+    const date = new Date(capturedAtMs);
+    if (Number.isNaN(date.getTime()))
+        return null;
+    const pad = value => String(value).padStart(2, '0');
+    const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+    const elapsed = Math.max(0, Number.isFinite(nowMs) ? nowMs - capturedAtMs : 0);
+    const minutes = Math.floor(elapsed / 60_000);
+    const ago = minutes < 1 ? '刚刚' : `${minutes} 分钟前`;
+    return `捕获于 ${clock}（${ago}）`;
 }
 
 export function toChatMessage(item) {
@@ -252,10 +305,6 @@ export function toChatMessage(item) {
         ...(item.native ? { native: item.native } : {}),
         ...(item.reasoningContent ? { reasoning_content: item.reasoningContent } : {}),
     };
-}
-
-export function rebuildChatMessages(items) {
-    return items.map(toChatMessage).filter(Boolean);
 }
 
 export function serializePromptItems(items) {

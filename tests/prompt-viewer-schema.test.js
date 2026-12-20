@@ -19,7 +19,6 @@ function snapshot(overrides = {}) {
         squashSystemMessages: false,
         items: [],
         worldEntries: [],
-        messages: [],
         tokenTotal: 0,
         ...overrides,
     };
@@ -41,8 +40,10 @@ describe('prompt viewer settings schema', () => {
 });
 
 describe('prompt snapshot validation', () => {
-    it('accepts a well-formed snapshot', () => {
-        expect(assertPromptSnapshot(snapshot())).toBeDefined();
+    it('accepts a well-formed snapshot without a duplicate messages field', () => {
+        const value = snapshot();
+        expect(assertPromptSnapshot(value)).toBe(value);
+        expect(value).not.toHaveProperty('messages');
     });
 
     it('rejects malformed snapshots', () => {

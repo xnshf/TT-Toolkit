@@ -4,89 +4,21 @@ import { searchField } from '../../ui/search-field.js';
 import { ToolkitError, errorMessage } from '../../kernel/errors.js';
 import { createActionRunner } from '../../ui/run-action.js';
 import {
-    SOURCE_LABELS,
-    SOURCE_ORDER,
-    TRIGGER_LABELS,
-    WORLD_POSITION_LABELS,
+    contentExcerpt,
     filterItems,
+    formatSnapshotCapturedAt,
     promptDocumentFilename,
     sourceCounts,
     stringifyContent,
     sumTokens,
 } from './model.js';
+import { highlightedText, itemKey, itemState, modelParts, sourceBadge, worldEntryLine } from './render-helpers.js';
 
-function escapeRegex(value) {
-    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function highlightedText(text, query) {
-    const fragment = document.createDocumentFragment();
-    if (!query) {
-        fragment.append(document.createTextNode(text));
-        return fragment;
-    }
-    const matcher = new RegExp(escapeRegex(query), 'giu');
-    let cursor = 0;
-    for (const match of text.matchAll(matcher)) {
-        const index = match.index ?? 0;
-        if (index > cursor)
-            fragment.append(document.createTextNode(text.slice(cursor, index)));
-        fragment.append(h('mark', { text: match[0] }));
-        cursor = index + match[0].length;
-    }
-    if (cursor < text.length)
-        fragment.append(document.createTextNode(text.slice(cursor)));
-    return fragment;
-}
-
-function itemKey(kind, item) {
-    return `${kind}:${item.order}:${item.identifier}`;
-}
-
-function itemState(view, key) {
-    if (view.expandAll === 'full')
-        return 'full';
-    if (view.expandAll === 'hidden')
-        return 'hidden';
-    const override = view.itemStates.get(key);
-    if (override)
-        return override;
-    return view.settings?.defaultCollapsed === false ? 'full' : 'preview';
-}
-
-function sourceBadge(source) {
-    return h('span', { className: `prompt-source-badge source-${source}`, text: SOURCE_LABELS[source] ?? source });
-}
-
-function worldEntryLine(entry, index) {
-    const position = WORLD_POSITION_LABELS[entry.position] ?? WORLD_POSITION_LABELS.unknown;
-    const depth = entry.position === 'depth' && Number.isFinite(entry.depth) ? ` d${entry.depth}` : '';
-    return h('div', { className: 'prompt-world-entry' },
-        h('span', { className: 'prompt-world-index', text: `#${index + 1}` }),
-        h('strong', { text: entry.comment || String(entry.uid) }),
-        entry.world ? h('span', { className: 'prompt-world-book', text: entry.world }) : null,
-        h('span', { className: 'prompt-world-position', text: `${position}${depth}` }),
-        h('span', { className: 'prompt-world-trigger', text: TRIGGER_LABELS[entry.trigger] ?? entry.trigger }),
-        entry.role ? h('span', { className: 'prompt-world-role', text: entry.role }) : null,
-    );
-}
-
-function modelParts(snapshot, info) {
-    const model = snapshot?.model ?? (info ? { name: info.model, source: info.source } : null);
-    const parts = [];
-    parts.push(model?.name ? `模型：${model.name}` : '模型：未知');
-    if (model?.source)
-        parts.push(`来源：${model.source}`);
-    const budget = snapshot?.tokenBudget ?? info?.tokenBudget ?? null;
-    if (budget && Number.isFinite(budget.maxContext) && Number.isFinite(budget.maxTokens)) {
-        const usable = budget.maxContext - budget.maxTokens;
-        if (usable > 0)
-            parts.push(`可用上下文：${usable} tokens`);
-    }
-    if (snapshot)
-        parts.push(`本轮 token：${snapshot.tokenTotal}`);
-    return parts;
-}
+const SEARCH_DEBOUNCE_MS = 180;
+const RESULT_LIMIT = 200;
+const PREVIEW_CHARS = 1600;
+const SEARCH_SNIPPET_CHARS = 1200;
+const FULL_CHARS = 12000;
 
 export function mountPromptViewerPage(target, props) {
     const runtime = props.runtime;
@@ -108,8 +40,14 @@ export function mountPromptViewerPage(target, props) {
     let pendingFocus = null;
     let composing = false;
     let pendingRender = false;
+    let queryTimer = null;
 
     const currentSnapshot = () => (view.tab === 'prediction' ? runtime.state.prediction : runtime.state.snapshot);
+    const cancelPendingQuery = () => {
+        if (queryTimer !== null)
+            clearTimeout(queryTimer);
+        queryTimer = null;
+    };
 
     const run = createActionRunner({
         notice: {
@@ -222,11 +160,28 @@ export function mountPromptViewerPage(target, props) {
         root.append(h('div', { className: 'prompt-model-bar' }, parts.map(part => h('span', { text: part }))));
     }
 
+    function renderSnapshotMeta(root, snapshot) {
+        if (!snapshot)
+            return;
+        const parts = [];
+        const captured = formatSnapshotCapturedAt(snapshot.capturedAtMs);
+        if (captured)
+            parts.push(captured);
+        if (snapshot.groupMemberLabel)
+            parts.push(`群聊成员：${snapshot.groupMemberLabel}`);
+        if (parts.length)
+            root.append(h('div', { className: 'prompt-snapshot-meta' }, parts.map(text => h('span', { text }))));
+        const stale = view.tab === 'prediction' ? runtime.state.predictionStale : runtime.state.snapshotStale;
+        if (stale)
+            root.append(callout('聊天内容已变更，当前快照可能已过期；它仍代表修改前的发送结果。', 'warning'));
+    }
+
     function renderTabs(root) {
         const tabs = [['sent', '上一轮'], ['prediction', '预测']];
         root.append(featureTabs(tabs, {
             active: view.tab,
             onSelect: id => {
+                cancelPendingQuery();
                 view.tab = id;
                 view.expandAll = null;
                 view.itemStates = new Map();
@@ -251,6 +206,7 @@ export function mountPromptViewerPage(target, props) {
             })),
         );
         select.addEventListener('change', () => {
+            cancelPendingQuery();
             view.filterSource = select.value;
             render();
         });
@@ -260,8 +216,16 @@ export function mountPromptViewerPage(target, props) {
             dataset: { control: 'search-input' },
             placeholder: '搜索正文或条目名称',
             ariaLabel: '搜索提示词',
-            // 只重绘结果区：重建整个页面会把正在输入的搜索框一起替换掉。
-            onQuery: value => { view.query = value; renderResults(); },
+            // 只重绘结果区并防抖：重建整个页面会替换正在输入的搜索框或中断 IME。
+            onQuery: value => {
+                view.query = value;
+                cancelPendingQuery();
+                queryTimer = setTimeout(() => {
+                    queryTimer = null;
+                    if (!disposed)
+                        renderResults();
+                }, SEARCH_DEBOUNCE_MS);
+            },
         });
         root.append(h('div', { className: 'prompt-toolbar' },
             select,
@@ -292,24 +256,46 @@ export function mountPromptViewerPage(target, props) {
     }
 
     function renderItems(root, snapshot) {
-        const filtered = filterItems(snapshot.items, { source: view.filterSource, query: view.query });
+        const searching = view.query.trim().length > 0;
+        const matched = filterItems(snapshot.items, { source: view.filterSource, query: view.query });
+        const filtered = matched.slice(0, RESULT_LIMIT);
         root.append(h('div', { className: 'prompt-list-heading' },
             h('strong', { text: `显示 ${filtered.length} / ${snapshot.items.length} 条条目` }),
             h('span', { text: `共 ${sumTokens(filtered)} tokens` }),
         ));
+        if (searching && matched.length > filtered.length) {
+            root.append(h('p', { className: 'prompt-item-hint', text:
+                `匹配 ${matched.length} 条，仅显示前 ${RESULT_LIMIT} 条，请缩小搜索范围。` }));
+        }
         if (filtered.length === 0) {
             root.append(callout(snapshot.items.length === 0 ? '这一轮没有任何组装条目。' : '没有符合筛选或搜索条件的条目。'));
             return;
         }
         root.append(h('div', { className: 'prompt-list' }, filtered.map(item => {
             const key = itemKey(snapshot.kind, item);
-            const searching = view.query.trim().length > 0;
+            const explicit = view.itemStates.get(key);
             const state = searching ? 'full' : itemState(view, key);
+            const content = stringifyContent(item.content);
             const body = h('div', { className: `prompt-item-body${state === 'preview' ? ' preview' : ''}` });
+            let excerpt = content;
+            let truncated = false;
+            if (explicit !== 'expanded') {
+                if (state === 'preview' && content.length > PREVIEW_CHARS) {
+                    excerpt = content.slice(0, PREVIEW_CHARS);
+                    truncated = true;
+                }
+                else if (state === 'full' && searching && content.length > SEARCH_SNIPPET_CHARS) {
+                    excerpt = contentExcerpt(content, view.query, SEARCH_SNIPPET_CHARS);
+                    truncated = true;
+                }
+                else if (state === 'full' && content.length > FULL_CHARS) {
+                    excerpt = content.slice(0, FULL_CHARS);
+                    truncated = true;
+                }
+            }
             if (state !== 'hidden') {
-                const content = stringifyContent(item.content);
                 if (content) {
-                    body.append(highlightedText(content, view.query));
+                    body.append(highlightedText(excerpt, view.query));
                 }
                 else {
                     body.append(h('span', { className: 'prompt-empty-content', text: '（无正文）' }));
@@ -332,6 +318,11 @@ export function mountPromptViewerPage(target, props) {
                 view.itemStates.set(key, next);
                 render();
             }, { className: 'secondary', dataset: { control: `item-toggle:${key}` } });
+            const expandFull = truncated && state !== 'hidden'
+                ? actionButton('展开全文', () => { view.itemStates.set(key, 'expanded'); render(); }, {
+                    className: 'secondary', dataset: { control: `item-expand-full:${key}` },
+                })
+                : null;
             return h('article', { className: 'prompt-item', dataset: { source: item.source } },
                 h('header', {},
                     h('div', { className: 'prompt-item-title' },
@@ -344,6 +335,7 @@ export function mountPromptViewerPage(target, props) {
                     h('div', { className: 'prompt-item-actions' },
                         h('span', { className: 'prompt-item-tokens', text: item.tokens === null ? '-' : `${item.tokens} t` }),
                         toggleButton,
+                        expandFull,
                     ),
                 ),
                 state === 'hidden' ? null : body,
@@ -363,7 +355,8 @@ export function mountPromptViewerPage(target, props) {
 
     function renderPredictionForm(root) {
         const info = runtime.state.info;
-        const disabled = !view.enabled || runtime.state.busy || (info && !info.promptManagerReady) || (info && info.mainApi && info.mainApi !== 'openai');
+        const disabled = !view.enabled || runtime.state.busy || runtime.state.generating
+            || (info && !info.promptManagerReady) || (info && info.mainApi && info.mainApi !== 'openai');
         const textarea = h('textarea', {
             className: 'prompt-prediction-input',
             value: view.input,
@@ -431,6 +424,7 @@ export function mountPromptViewerPage(target, props) {
         view.settings = runtime.state.settings;
         renderStatus(root);
         renderModelBar(root);
+        renderSnapshotMeta(root, snapshot);
         renderTabs(root);
         if (snapshot) {
             renderToolbar(root, snapshot);
@@ -485,6 +479,7 @@ export function mountPromptViewerPage(target, props) {
         void runtime.refreshInfo();
     return () => {
         disposed = true;
+        cancelPendingQuery();
         target.removeEventListener('compositionstart', onCompositionStart);
         target.removeEventListener('compositionend', onCompositionEnd);
         unsubscribe();
