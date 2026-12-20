@@ -13,13 +13,13 @@
 
 | 位置 | 版本 | 提交 | 怎么刷新 |
 | --- | --- | --- | --- |
-| 本地工作区（开发） | `0.8.5`（`manifest.json`） | `748b0ea` | `git rev-parse --short=12 HEAD` |
-| 云端（origin/main） | `0.8.5` | `748b0ea` | `git fetch && git log --oneline -1 origin/main` |
+| 本地工作区（开发） | `0.9.3`（`manifest.json`） | `49699ab` | `git rev-parse --short=12 HEAD` |
+| 云端（origin/main） | `0.9.3` | `49699ab` | `git fetch && git log --oneline -1 origin/main` |
 | 已安装副本（TauriTavern 实际加载） | `manifest.json` 的 `version` | — | 读 `%APPDATA%\com.tauritavern.client\data\extensions\third-party\TT-Toolkit\manifest.json` |
 
 > 已安装副本由 `install-dev.ps1` **复制**而来，不是链接。所以本地改了代码后必须重跑脚本并重启宿主，副本版本才会追上。
 
-**最近一次同步**：本地、云端均为 `0.8.5`（提交 `748b0ea`）；已安装副本未核对。
+**最近一次同步**：本地、云端均为 `0.9.3`（提交 `49699ab`）；已安装副本未核对。
 
 ## 版本对照
 
@@ -44,6 +44,10 @@
 | 0.8.3 | `6b5d686` | 2026-10-14 | 无：仅键盘避让与相应样式，未改任何持久化格式 |
 | 0.8.4 | `a00ca89` | 2026-10-20 | 无：修复世界书误判保存冲突、拆分超长模块并收敛吸顶条，未改任何持久化格式 |
 | 0.8.5 | `748b0ea` | 2026-10-21 | 无：无障碍名称、滚动链阻断与未保存草稿拦截，未改任何持久化格式 |
+| 0.9.0 | `3d88863` | 2026-11-05 | 新增 `world-info-images` 表与条目 `extensions["tt-toolkit"].image` 绑定 schema 1（内容寻址 Blob `img-<sha256>.<ext>`）；UI/UX 基线与文件导出通道调整，既有 storage key 版本不变 |
+| 0.9.1 | `5db5830` | 2026-11-21 | 无 schemaVersion 变化：审计整改修复、日志脱敏/宿主契约与界面补强；世界书图片导入统一压缩为 WebP 并拒绝 GIF |
+| 0.9.2 | `6f5e3c2` | 2026-12-02 | 无：统一页头开关、移动端布局与跨页重绘焦点/IME 保护，未改持久化格式 |
+| 0.9.3 | `49699ab` | 2026-12-20 | 无既有 schemaVersion 升级：`llm-preset-json-capabilities-v1` 升 schema 2（连接指纹、旧 v1 缓存读取丢弃）、聊天清洗进度 v2 新增可选 `coldRetries`（旧 v2 按空数组补齐）；其余为审计整改、日志分页/串行写入与交互修复，保持向后兼容 |
 
 ## 何时需要考虑兼容
 
