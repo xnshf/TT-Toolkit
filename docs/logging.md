@@ -45,7 +45,7 @@ TT-Toolkit 日志是默认关闭的开发能力。启用后创建全局日志会
 
 聊天清洗的 `message.degraded` 使用 `warn`，默认脱敏字段包含 `operation`、`stage`、`messageIndex`、可选 `swipeIndex`、`field`、`expected`、`actualType`、`reason`、`sourceLocation`、`outcome` 与 `nextAction`（与只读投影的 `absoluteIndex` / `conversationIndex` / `code` 字段集区分，不混用）。候选非字符串、投影不一致、reasoning 异常、冷候选读回失败等有独立原因；候选读回失败不记录未知底层错误详情。手动/自动计划与完成事件包含局部异常楼层和清除候选数量，不记录整份计划/未知候选 metadata，即使完整模式也不展开这些对象。目标冲突、身份变化、需要确认及可重试保存失败记录 `warn` 并停止当前操作；其它功能继续运行。预览成功可同时携带局部警告，不将警告冒充整批失败。
 
-世界书加载事件已在内核订阅边界统一校验。AI 激活和冲突检测的契约失败由各自运行时记录一次 `host.event_contract_failed`（warn）：包含 `operation`（`routing.apply` 或 `suppression.filter`）、`stage: host.event-validation`、`HOST_EVENT_INVALID`、独立 `reason`、固定 `sourceLocation`、白名单 `field`（payload 或四组 lore 名称）、`expected`、`actualType`、`outcome: round-skipped` 与 `nextAction: retry-generation-or-check-host-version`。不持久化负载、条目正文、世界书名称或未知异常详情；不另加一条内核重复日志。非法事件只跳过本轮插件处理，不永久禁用功能；AI pending 被丢弃，下一次合法事件恢复交付。此分级仅覆盖该事件契约失败链路，不宣称其它世界书操作已完成审计。
+世界书加载事件已在内核订阅边界统一校验。决策激活和冲突检测的契约失败由各自运行时记录一次 `host.event_contract_failed`（warn）：包含 `operation`（`decision.scan` 或 `suppression.filter`）、`stage: host.event-validation`、`HOST_EVENT_INVALID`、独立 `reason`、固定 `sourceLocation`、白名单 `field`（payload 或四组 lore 名称）、`expected`、`actualType`、`outcome: round-skipped` 与 `nextAction: retry-generation-or-check-host-version`。不持久化负载、条目正文、世界书名称或未知异常详情；不另加一条内核重复日志。非法事件只跳过本轮插件处理，不永久禁用功能；AI pending 被丢弃，下一次合法事件恢复交付。此分级仅覆盖该事件契约失败链路，不宣称其它世界书操作已完成审计。外壳功能开关/布局设置保存失败记录 `feature.save_failed`（warn，`FEATURE_SETTINGS_SAVE_FAILED`），包含操作、阶段、安全原因与恢复动作，不展开原始异常详情；界面保留运行期已应用状态并提供重试保存布局。
 
 ## 模型预设值保护
 

@@ -54,7 +54,7 @@ TT-Toolkit 进一步规定：
 
 `world-info-ai-settings-v1` 的值升级为 `{ schemaVersion: 2, presetId, threshold, historyRounds, timeoutMs }`，默认分别为 `null`（跟随当前预设）、`0.7`、`3`、`10000`；阈值 `[0,1]`，轮数 `1–100`，超时 `1000–120000` 毫秒。已知 v1 仅保留 `presetId` 并补齐新默认值。未知版本、非法或缺失字段显式报错，提供此功能设置重置，不以无效预设自动回退其它协议。
 
-世界书字段仍为 `extensions["tt-toolkit"].worldInfoAiRouter`，值为 `{ schemaVersion: 2, enabled, entries: { [uid]: { mode, aiDescription, threshold } } }`。`mode` 为 `native` / `ai`，`aiDescription` 沿用存储字段名表示条件，接管时须非空；`threshold` 为 `null`（跟随全局）或 `[0,1]`。已知 v1 保留模式、开关与描述作为条件，补为 `threshold: null`；未知/损坏配置须显式重置，不改原生条目字段。
+世界书字段仍为 `extensions["tt-toolkit"].worldInfoAiRouter`，值为 `{ schemaVersion: 2, enabled, entries: { [uid]: { mode, aiDescription, threshold } } }`。`mode` 为 `native` / `ai`，`aiDescription` 沿用存储字段名表示条件，接管时须非空；`threshold` 为 `null`（跟随全局）或 `[0,1]`。已知 v1 保留模式、开关与描述作为条件，补为 `threshold: null`；未知/损坏配置须显式重置，不改原生条目字段。重置损坏的 `extensions` 时先清理非对象扩展字段或决策配置，再验证宿主写入与读回，不依赖先通过 `load()`；宿主拒绝写入或读回仍残留时显式抛 `WORLD_INFO_RESET_FAILED` 并提示手动检查世界书 JSON。
 
 保存/重置先 fresh 读取并比较整本世界书快照（键序无关），变化则停止并保留草稿。世界书写入本身失败必须如实报错、不写回退：此时世界书未被改动，回退成功会掩盖“配置没有落进世界书”。只有写入成功但读回确认不到完整配置（宿主丢弃扩展字段、字段被改写或无法解析）才只写上述摘要 key 回退。读取优先使用现有回退；只有嵌入验证成功及回退清理成功才完成转回世界书存储。合法旧 ASCII 回退 key 可读取并于保存时清理，删除前先确认存在，失败不吞掉。重置仅移除指定世界书的配置字段和对应回退，不清空 namespace、不改正文/其它扩展、不建立备份。
 
@@ -64,7 +64,7 @@ TT-Toolkit 进一步规定：
 
 `shell-settings-v1` 保持 `schemaVersion: 1`，保存 `entryMode`、`theme`、`launcher` 与 `workspace`。`entryMode` 取 `floating` / `wand` / `both`，首次安装默认 `floating`；`theme` 取 8 个已注册主题 id（`host` / `slate` / `midnight` / `mocha` / `dawn` / `blossom` / `latte` / `parchment`），首次安装默认 `host`（跟随宿主）。旧版 v1 缺少这两个字段时由解析器显式补齐默认值，读取后随外壳初始化保存。
 
-`workspace.position` / `workspace.size` 继续保存桌面布局；`workspace.mobile: { mode, position, size }` 独立保存手机布局，`mode` 为 `fullscreen` / `floating`，`position` 为有限数值 `{ x, y }` 或 null，`size` 为有限正数 `{ width, height }` 或 null。缺少整个 `workspace.mobile` 时显式补齐默认全屏、空位置与空尺寸，不复制桌面坐标；上一轮已保存的 `{ mode, position }` 仅补齐 `size: null`，其它缺失/未知字段或已存在但非法的尺寸仍拒绝解析。手机切到全屏保留悬浮坐标和尺寸，缩放松手或键盘调整后保存，取消不保存中间尺寸；视口约束不覆盖记忆。重置布局同时清除两端位置及手机自定义尺寸并恢复手机全屏，不新增 key/table 或改变 schemaVersion。该调整用于单用户开发验证，不提供降级回旧代码的配置兼容；旧解析器会拒绝新增 size，如人为降级需明确重置外壳配置。
+`workspace.position` / `workspace.size` 继续保存桌面布局；`workspace.mobile: { mode, position, size }` 独立保存手机布局，`mode` 为 `fullscreen` / `floating`，`position` 为有限数值 `{ x, y }` 或 null，`size` 为有限正数 `{ width, height }` 或 null。缺少整个 `workspace.mobile` 时显式补齐默认全屏、空位置与空尺寸，不复制桌面坐标；上一轮已保存的 `{ mode, position }` 仅补齐 `size: null`，其它缺失/未知字段或已存在但非法的尺寸仍拒绝解析。手机切到全屏保留悬浮坐标和尺寸，缩放松手或键盘调整后保存，取消不保存中间尺寸；视口约束不覆盖记忆。重置布局同时清除两端位置及手机自定义尺寸并恢复手机全屏，不新增 key/table 或改变 schemaVersion。外壳对 `shell-settings-v1` 的写入在插件侧串行合并：同一时刻至多一次 host `setJson` 在途，期间请求合并为下一次写盘；失败批次及等待者不自动重试，保留运行期状态并通过白名单 `feature.save_failed`（`FEATURE_SETTINGS_SAVE_FAILED`）warn 与“重试保存布局”恢复。该调整用于单用户开发验证，不提供降级回旧代码的配置兼容；旧解析器会拒绝新增 size，如人为降级需明确重置外壳配置。
 
 主题、入口方式、工作台尺寸档位与手机模式属于外观与布局枚举，**取值无法识别时不再拒绝解析**：解析器回退到安全默认（`host` / `floating` / `standard` / `fullscreen`）并通过 `onIssue` 上报字段、期望集合、实际类型与回退值，由外壳记为 `SETTINGS_VALUE_UNRECOGNIZED` 白名单 `warn` 并在设置页给出可见提示，重新选择后清除提示；上报不包含原始取值。这样单个外观字段异常不会让工具箱整体无法启动。
 

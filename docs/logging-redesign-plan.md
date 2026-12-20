@@ -250,7 +250,7 @@ Toolkit 自身结构化事件同步到 console 后可能被宿主重新捕获。
 
 - 模型设置：`model-settings / model-settings / presets.load_failed`、`presets.save_failed`、`models.fetch_failed`、`connection.test_failed`；
 - 功能加载：`system / feature-loader / feature.load_failed`（覆盖实现加载与页面挂载失败，属可重试/局部降级事件，固定使用 `warn`；保留 `featureId`、`operation` 与安全错误类型，完整错误仅放入 `sensitive`）；
-- 功能启停：`system / shell / feature.activation_failed`、`feature.deactivation_failed`；
+- 功能启停：`system / shell / feature.activation_failed`、`feature.deactivation_failed`、`feature.save_failed`；
 - logger 自身：`system / logger / host.stream_contract_failed`、`session.chunk_unreadable`、`settings.save_failed`、`logs.clear_failed`；
 - 查看器文件与剪贴板动作：`system / logger-ui / export.file_failed`、`export.copy_failed`、`export.serialize_failed`。
 
