@@ -155,7 +155,7 @@ _stopInternal()
 
 ```js
 hostFrontendStatus: {
-  phase: 'idle' | 'starting' | 'active' | 'degraded' | 'unavailable',
+  phase: 'idle' | 'starting' | 'active' | 'degraded' | 'unavailable' | 'start_failed',
   code: '',
   message: '',
   importedCount: 0,
@@ -166,7 +166,8 @@ hostFrontendStatus: {
 - `starting`：正在订阅或导入；
 - `active`：宿主流正常；
 - `degraded`：会话仍工作，但宿主流因运行期契约错误停止；
-- `unavailable`：宿主 ABI 缺失或启动探测失败，日志未启动。
+- `unavailable`：宿主 ABI 缺失或宿主契约失败（DTO/尾部/订阅），日志未启动；
+- `start_failed`：运行期启动失败（如初始索引写入失败），日志未启动，保留稳定错误码或 `LOG_START_FAILED`。
 
 不得再把宿主状态读取失败写入 `persistenceError`。`configurationError`、`persistenceError`、legacy schema、宿主流状态和 console 状态错误是五种不同问题。
 
@@ -248,7 +249,7 @@ Toolkit 自身结构化事件同步到 console 后可能被宿主重新捕获。
 事件命名和归属固定如下，避免各页面自由命名：
 
 - 模型设置：`model-settings / model-settings / presets.load_failed`、`presets.save_failed`、`models.fetch_failed`、`connection.test_failed`；
-- 功能加载：`system / feature-loader / feature.load_failed`；
+- 功能加载：`system / feature-loader / feature.load_failed`（覆盖实现加载与页面挂载失败，属可重试/局部降级事件，固定使用 `warn`；保留 `featureId`、`operation` 与安全错误类型，完整错误仅放入 `sensitive`）；
 - 功能启停：`system / shell / feature.activation_failed`、`feature.deactivation_failed`；
 - logger 自身：`system / logger / host.stream_contract_failed`、`session.chunk_unreadable`、`settings.save_failed`、`logs.clear_failed`；
 - 查看器文件与剪贴板动作：`system / logger-ui / export.file_failed`、`export.copy_failed`、`export.serialize_failed`。
@@ -311,7 +312,8 @@ logger.protectValues(values)
 
 宿主状态显示规则：
 
-- `unavailable`：日志没有启动，显示稳定宿主 ABI 错误；
+- `unavailable`：日志没有启动，按原因显示宿主 ABI 缺失（升级或更换宿主构建）或契约失败提示，并提供“重新探测”；
+- `start_failed`：日志没有启动，显示运行期启动失败与存储/清空后重试指引，并提供“重新探测”；
 - `degraded`：当前会话仍记录 Toolkit 事件，但宿主副本已停止；
 - `persistenceError`：明确说明当前日志无法可靠写入 extension store；
 - legacy 或损坏 schema：继续要求清空日志，不得与宿主流错误合并；

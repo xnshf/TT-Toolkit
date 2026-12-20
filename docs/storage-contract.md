@@ -37,7 +37,7 @@ TT-Toolkit 进一步规定：
 | `main`（省略 table） | `shell-settings-v1` | JSON | 外壳布局和入口设置 |
 | `main` | `logger-settings-v1` | JSON | 日志开关、级别、隐私和容量设置 |
 | `main` | `llm-presets-v1` | JSON | schema 1：OpenAI/System One 协议、URL、模型、密钥预设及当前选择 |
-| `main` | `llm-preset-json-capabilities-v1` | JSON | 仅 OpenAI 预设的 JSON 能力探测结果（`{ presetId: { format, checkedAt } }`），7 天过期；无连接/密钥 |
+| `main` | `llm-preset-json-capabilities-v1` | JSON | schema 2：仅 OpenAI 预设的 JSON 能力探测结果（`{ presetId: { format, checkedAt, fingerprint } }`），`fingerprint` 为 `apiUrl`/`model`/`apiKey` 的 SHA-256；7 天过期，保存时清理变更/删除项，重置删除该键；无明文连接/密钥，已知 v1 缓存读取时丢弃 |
 | `main` | `world-info-ai-settings-v1` | JSON | schema 2：决策预设 ID、全局阈值、最近用户轮数、超时 |
 | `main` | `prompt-conflict-settings-v1` | JSON | 冲突检测功能级设置：所选模型预设 ID（null 表示跟随当前预设） |
 | `main` | `chat-cleaner-settings-v1` | JSON | 聊天清洗全局设置 |
@@ -72,7 +72,7 @@ TT-Toolkit 进一步规定：
 
 入口切换保存失败保留原入口与原内存设置；主题保存失败回退原主题。工作台拖动、边角缩放、尺寸/手机模式切换与布局重置保存失败时保留运行期布局，显示持续警告及重试按钮，记录 `LAYOUT_SETTINGS_SAVE_FAILED` 白名单 warn，不宣称已记忆成功。重置布局不改变入口方式与主题；损坏数据的开发重置见 `docs/toolkit-settings.md`。
 
-`chat-cleaner-settings-v1` 保持 `schemaVersion: 1`，新增 `clearSwipes` 布尔字段，默认 `false`。解析器仅对已知旧 v1 缺少此字段显式补齐默认值；字段已存在但非法、其它缺失字段或未知字段仍拒绝并提供清洗设置重置。配置写入保持原 key，不新增 table。聊天清洗进度存放在 metadata extension namespace `tt-toolkit.chat-cleaner`，schemaVersion 2；局部未完成字段的楼层不推进为已完成，断点可在后续自动清洗重试。候选读回和变更计划仅存在于运行期，候选清除只写当前 canonical chat[]，不建立聊天备份。清洗正文、断点（含基线）及进度重置写入，仅在宿主未生成时发出；正文保存和进度写入不是原子操作，正文已保存但生成已开始时保留原进度。
+`chat-cleaner-settings-v1` 保持 `schemaVersion: 1`，新增 `clearSwipes` 布尔字段，默认 `false`。解析器仅对已知旧 v1 缺少此字段显式补齐默认值；字段已存在但非法、其它缺失字段或未知字段仍拒绝并提供清洗设置重置。配置写入保持原 key，不新增 table。聊天清洗进度存放在 metadata extension namespace `tt-toolkit.chat-cleaner`，schemaVersion 2，新增可选 `coldRetries` 数组（已知旧 v2 缺少该字段时按空数组补齐，存在但非法/重复楼层或未知字段仍拒绝并提供进度重置）；每条记录严格为 `{ index, role, fingerprint, attempts }`，仅保存冷候选读回失败楼层的索引、角色、内容指纹（8 位小写十六进制）和尝试次数，不保存正文。永久结构异常不再卡住断点；冷候选读回失败按指纹累计，达到 3 次后跳过该楼层并推进断点，读回成功、楼层变化或达到上限后清除对应记录。候选读回和变更计划仅存在于运行期；候选清除只写当前 canonical chat[] 并先将宿主 `chat_metadata.tainted` 置为 `true` 随保存落盘，不建立聊天备份。被删候选关联的 Agent `persistStateId` 由角色聊天在保存成功后经宿主公开 prune API 清理，不写入扩展存储或日志原始标识；群聊暂不支持清理，失败时仅保留警告。清洗正文、断点（含基线）及进度重置写入，仅在宿主未生成时发出；自动基线可在启用、保存设置或切换聊天时写入当前聊天 metadata，宿主正在生成或聊天的 metadata 不可读时不写入。正文保存和进度写入不是原子操作，正文已保存但生成已开始时保留原进度。
 
 `world-info-editor-settings-v1` 保存 `{ schemaVersion: 1, convertUserMacro: boolean }`，默认 `convertUserMacro: true`。缺失 key 返回默认值；字段存在但非法、缺字段、未知字段或不支持的版本一律拒绝解析，界面回退默认值并提供“重置世界书管理设置”入口，不猜测覆盖。切换开关立即写入并生效，不新增 table。
 
@@ -95,8 +95,9 @@ TT-Toolkit 进一步规定：
 - 引用存在条目自身而非书级映射：宿主复制条目、跨书移动条目都会深拷贝条目字段并重分配 UID，书级 UID 映射会因此失联。
 - 只允许 `image/png`、`image/jpeg`、`image/webp`、`image/gif`；`blobKey` 扩展名必须与 MIME 一致，`sizeBytes` 必须是正整数。读取保留 `image/gif` 仅为兼容旧绑定，新导入与 URL 导入只产出 PNG/JPEG/WebP（默认压成 WebP，入库前完成降采样与重编码，摘要基于压缩后字节）。缺失、`null`、损坏分别处理：无引用表示未绑定，损坏引用只让该条目显示“图片异常”并要求重新绑定，不猜测修复。
 - 手动保存的 `user` 宏转换跳过 `extensions` 整棵子树，避免把结构化标识当作正文改写。
-- 不设插件侧单张体积或单轮张数上限；发送与否由模型方限制决定。
+- 导入时限制源文件不超过 20 MiB、声明像素不超过 40MP（超限可恢复拒绝）；压缩后/既有绑定的发送不设插件侧单张体积或单轮张数上限，发送与否由模型方限制决定。
 - 删除引用不立即删除 Blob：同一内容可能被其它已复制条目或未挂载世界书引用，只检查当前书无法判定无人使用。当前不提供自动垃圾回收，也不提供物理清理入口。
+- 上传/URL 导入先完成读取、压缩与下载，再校验目标世界书/条目后才写入 Blob；写入前通过 `listBlobKeys` 检查同内容 key，已存在则复用不重写。目标在写入期间变化时，仅在写入前确认 key 不存在且删除接口可用时删除本次新建的 key；已有、列表不可用或列表读取失败时保留 Blob，不做推断性清理。
 - 世界书 JSON 只携带引用，不携带图片字节；把 JSON 搬到另一数据根会缺图，界面按缺失提示并继续发送文字。
 
 ## 每聊天存储（宿主 chat store）
