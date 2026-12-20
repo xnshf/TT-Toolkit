@@ -56,11 +56,12 @@ export class LlmTaskService {
         this.unsupportedResponseFormats = new Map();
     }
 
-    async startFormatIndex(presetId) {
+    async startFormatIndex(preset) {
+        const presetId = preset.id;
         let formatIndex = this.unsupportedResponseFormats.get(presetId) ?? 0;
         if (this.capabilities) {
             try {
-                const capability = await this.capabilities.formatFor(presetId);
+                const capability = await this.capabilities.formatFor(preset);
                 if (capability === 'json_object' || capability === 'plain')
                     formatIndex = capability === 'json_object' ? 1 : 2;
             }
@@ -96,7 +97,7 @@ export class LlmTaskService {
             throw new ToolkitError('HOST_ABI_MISSING', 'TauriTavern 缺少 OpenAI-compatible 后端生成接口。');
         const transportPreset = { ...preset, apiUrl: resolveOpenAiCompatibleBaseUrl(preset.apiUrl) };
         const formats = [structuredResponseFormat(schema), { type: 'json_object' }, null];
-        const formatIndex = await this.startFormatIndex(preset.id);
+        const formatIndex = await this.startFormatIndex(preset);
         const startedAt = performance.now();
         const deadline = startedAt + timeoutMs;
         const attemptBudget = Math.max(1, Math.min(attemptTimeoutMs, timeoutMs));

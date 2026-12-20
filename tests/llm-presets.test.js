@@ -384,6 +384,7 @@ describe('OpenAI-compatible task service', () => {
         });
         expect(await service.execute({ taskId: 'capped', prompt: 'p', timeoutMs: 1000, schema: { name: 'r', value: { type: 'object' } } }))
             .toBe('{"ok":true}');
+        expect(capabilities.formatFor).toHaveBeenCalledWith(expect.objectContaining({ id: 'preset-1', model: 'model-a' }));
         expect(generate).toHaveBeenCalledTimes(1);
         expect(generate.mock.calls[0][1].response_format).toEqual({ type: 'json_object' });
 

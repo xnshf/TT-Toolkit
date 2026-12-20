@@ -86,13 +86,15 @@ export class ModelSettingsRuntime {
         try {
             const parsed = parseLlmPresetSettings(settings);
             this.logger.protectValues(parsed);
-            this.mutable.settings = await this.store.save(parsed);
+            const saved = await this.store.save(parsed);
+            this.mutable.settings = saved;
             this.mutable.loaded = true;
             this.mutable.status = reset ? '模型预设已重置；原预设及访问密钥已清除。' : '模型预设已保存。';
             this.mutable.error = '';
             this.mutable.damaged = false;
+            await this.cleanupCapabilities(saved, reset);
             if (!reset)
-                void this.probeMissingCapabilities(parsed).catch(() => undefined);
+                void this.probeMissingCapabilities(saved).catch(() => undefined);
         }
         catch (error) {
             this.mutable.error = errorMessage(error);
@@ -105,17 +107,39 @@ export class ModelSettingsRuntime {
         }
     }
 
+    async cleanupCapabilities(settings, reset) {
+        try {
+            if (reset) {
+                if (typeof this.capabilities.clear === 'function')
+                    await this.capabilities.clear();
+            }
+            else if (typeof this.capabilities.prune === 'function') {
+                await this.capabilities.prune(settings.presets);
+            }
+        }
+        catch (error) {
+            this.log.warn('capability.cleanup_failed', {
+                data: { operation: 'capability.cleanup', ...errorKind(error) },
+            });
+        }
+    }
+
     async probeMissingCapabilities(settings) {
         for (const preset of settings.presets) {
             if (preset.protocol === 'systemone')
                 continue;
             try {
-                const known = await this.capabilities.formatFor(preset.id);
+                const known = await this.capabilities.formatFor(preset);
                 if (known)
                     continue;
                 const result = await this.probeCapabilityRequest(this.host, structuredClone(preset));
                 if (result) {
-                    await this.capabilities.record(preset.id, result.format);
+                    const current = this.mutable.settings.presets.find(item => item.id === preset.id
+                        && item.protocol !== 'systemone' && item.apiUrl === preset.apiUrl
+                        && item.model === preset.model && item.apiKey === preset.apiKey);
+                    if (!current)
+                        continue;
+                    await this.capabilities.record(current, result.format);
                     this.log.info('capability.probed', { data: { presetId: preset.id, format: result.format } });
                 }
             }

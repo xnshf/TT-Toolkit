@@ -69,7 +69,7 @@ describe('model settings failure instrumentation', () => {
         expect(host.globalSet).not.toHaveBeenCalled();
         await runtime.reset();
         expect(host.globalSet).toHaveBeenCalledExactlyOnceWith('llm-presets-v1', createDefaultLlmPresetSettings());
-        expect(host.globalDelete).not.toHaveBeenCalled();
+        expect(host.globalDelete).toHaveBeenCalledExactlyOnceWith('llm-preset-json-capabilities-v1');
         expect(runtime.state.damaged).toBe(false);
         expect(runtime.state.settings).toEqual(createDefaultLlmPresetSettings());
         expect(runtime.state.error).toBe('');
@@ -127,8 +127,10 @@ describe('model settings failure instrumentation', () => {
         const host = { globalGet: vi.fn(async () => undefined), globalSet: vi.fn() };
         const logger = mockLogger();
         const capabilities = {
-            formatFor: vi.fn(async id => id === 'p1' ? 'strict' : null),
+            formatFor: vi.fn(async preset => preset.id === 'p1' ? 'strict' : null),
             record: vi.fn(async () => undefined),
+            prune: vi.fn(async () => false),
+            clear: vi.fn(async () => undefined),
         };
         const probeCapability = vi.fn(async () => ({ format: 'plain', checkedAt: Date.now() }));
         const runtime = new ModelSettingsRuntime(host, logger, { capabilities, probeCapability });
@@ -138,7 +140,51 @@ describe('model settings failure instrumentation', () => {
         await vi.waitFor(() => expect(logger.scopedLog.info).toHaveBeenCalledWith('capability.probed', expect.objectContaining({ data: { presetId: 'p2', format: 'plain' } })));
         expect(probeCapability).toHaveBeenCalledTimes(1);
         expect(probeCapability.mock.calls[0][1].id).toBe('p2');
-        expect(capabilities.record).toHaveBeenCalledWith('p2', 'plain');
+        expect(capabilities.formatFor).toHaveBeenCalledWith(expect.objectContaining({ id: 'p2', model: 'model-b' }));
+        expect(capabilities.record).toHaveBeenCalledWith(expect.objectContaining({ id: 'p2', model: 'model-b' }), 'plain');
+    });
+
+    it('prunes edited or removed capability entries on save and clears them on reset', async () => {
+        const { host, runtime } = makeRuntime();
+        const capabilities = {
+            formatFor: vi.fn(async () => 'strict'), record: vi.fn(async () => undefined),
+            prune: vi.fn(async () => false), clear: vi.fn(async () => undefined),
+        };
+        runtime.capabilities = capabilities;
+        await runtime.load();
+        await runtime.save({ schemaVersion: 1, activePresetId: 'p1', presets: [
+            preset({ apiUrl: 'https://changed.example.invalid/v1' }), preset({ id: 'p2', model: 'model-b' }),
+        ] });
+        expect(capabilities.prune).toHaveBeenCalledWith([
+            expect.objectContaining({ id: 'p1', apiUrl: 'https://changed.example.invalid/v1' }),
+            expect.objectContaining({ id: 'p2', model: 'model-b' }),
+        ]);
+        await runtime.reset();
+        expect(capabilities.clear).toHaveBeenCalledOnce();
+    });
+
+    it('does not let a late probe for an older preset configuration overwrite the new configuration', async () => {
+        const host = { globalGet: vi.fn(async () => undefined), globalSet: vi.fn() };
+        const logger = mockLogger();
+        const pending = [];
+        const probeCapability = vi.fn(() => new Promise(resolve => { pending.push(resolve); }));
+        const capabilities = {
+            formatFor: vi.fn(async () => null), record: vi.fn(async () => undefined),
+            prune: vi.fn(async () => false), clear: vi.fn(async () => undefined),
+        };
+        const runtime = new ModelSettingsRuntime(host, logger, { capabilities, probeCapability });
+        await runtime.load();
+        await runtime.save({ schemaVersion: 1, activePresetId: 'p1', presets: [preset({ model: 'model-a' })] });
+        await vi.waitFor(() => expect(probeCapability).toHaveBeenCalledTimes(1));
+        await runtime.save({ schemaVersion: 1, activePresetId: 'p1', presets: [preset({ model: 'model-b' })] });
+        await vi.waitFor(() => expect(probeCapability).toHaveBeenCalledTimes(2));
+        pending[0]({ format: 'plain', checkedAt: Date.now() });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(capabilities.record).not.toHaveBeenCalled();
+        pending[1]({ format: 'json_object', checkedAt: Date.now() });
+        await vi.waitFor(() => expect(capabilities.record).toHaveBeenCalledOnce());
+        expect(capabilities.record).toHaveBeenCalledWith(expect.objectContaining({ id: 'p1', model: 'model-b' }), 'json_object');
     });
 
     it('keeps probing failures silent without touching the save result or logging sensitive details', async () => {

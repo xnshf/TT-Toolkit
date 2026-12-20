@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+    CAPABILITIES_KEY,
     CAPABILITY_TTL_MS,
     LlmCapabilityStore,
     parseCapabilitySettings,
+    presetCapabilityFingerprint,
     probeResponseFormatCapability,
 } from '../src/kernel/llm-capabilities.js';
 
@@ -15,20 +17,29 @@ function hostWith(generate) {
 }
 
 describe('JSON capability settings schema', () => {
-    it('defaults and round-trips legal capability records', () => {
-        expect(parseCapabilitySettings(undefined)).toEqual({ schemaVersion: 1, capabilities: {} });
+    it('defaults and round-trips legal capability records with a connection fingerprint', () => {
+        expect(parseCapabilitySettings(undefined)).toEqual({ schemaVersion: 2, capabilities: {} });
+        const fingerprint = 'a'.repeat(64);
         const parsed = parseCapabilitySettings({
+            schemaVersion: 2,
+            capabilities: { p1: { format: 'plain', checkedAt: 1700000000000, fingerprint } },
+        });
+        expect(parsed.capabilities.p1).toEqual({ format: 'plain', checkedAt: 1700000000000, fingerprint });
+    });
+
+    it('drops known legacy v1 capability records that lack endpoint identity', () => {
+        expect(parseCapabilitySettings({
             schemaVersion: 1,
             capabilities: { p1: { format: 'plain', checkedAt: 1700000000000 } },
-        });
-        expect(parsed.capabilities.p1).toEqual({ format: 'plain', checkedAt: 1700000000000 });
+        })).toEqual({ schemaVersion: 2, capabilities: {} });
     });
 
     it('rejects damaged capability records', () => {
-        expect(() => parseCapabilitySettings({ schemaVersion: 1, capabilities: { p1: { format: 'xml', checkedAt: 1 } } })).toThrow(/格式非法/);
-        expect(() => parseCapabilitySettings({ schemaVersion: 1, capabilities: { p1: { format: 'strict', checkedAt: 'now' } } })).toThrow(/时间非法/);
-        expect(() => parseCapabilitySettings({ schemaVersion: 1, capabilities: { p1: { format: 'strict', checkedAt: 1, extra: true } } })).toThrow(/未知字段/);
-        expect(() => parseCapabilitySettings({ schemaVersion: 2, capabilities: {} })).toThrow(/版本/);
+        expect(() => parseCapabilitySettings({ schemaVersion: 2, capabilities: { p1: { format: 'xml', checkedAt: 1, fingerprint: 'a'.repeat(64) } } })).toThrow(/格式非法/);
+        expect(() => parseCapabilitySettings({ schemaVersion: 2, capabilities: { p1: { format: 'strict', checkedAt: 'now', fingerprint: 'a'.repeat(64) } } })).toThrow(/时间非法/);
+        expect(() => parseCapabilitySettings({ schemaVersion: 2, capabilities: { p1: { format: 'strict', checkedAt: 1, fingerprint: 'short' } } })).toThrow(/连接标识非法/);
+        expect(() => parseCapabilitySettings({ schemaVersion: 2, capabilities: { p1: { format: 'strict', checkedAt: 1, fingerprint: 'a'.repeat(64), extra: true } } })).toThrow(/未知字段/);
+        expect(() => parseCapabilitySettings({ schemaVersion: 3, capabilities: {} })).toThrow(/版本/);
     });
 });
 
@@ -40,18 +51,46 @@ describe('capability store persistence', () => {
             globalSet: vi.fn(async (_key, value) => { stored = structuredClone(value); }),
         };
         const store = new LlmCapabilityStore(host);
-        expect(await store.formatFor('p1')).toBeNull();
-        await store.record('p1', 'json_object');
-        expect(await store.formatFor('p1')).toBe('json_object');
+        expect(await store.formatFor(preset())).toBeNull();
+        await store.record(preset(), 'json_object');
+        expect(await store.formatFor(preset())).toBe('json_object');
         const settings = await store.load();
         settings.capabilities.p1.checkedAt = Date.now() - CAPABILITY_TTL_MS - 1000;
         stored = settings;
-        expect(await store.formatFor('p1')).toBeNull();
+        expect(await store.formatFor(preset())).toBeNull();
+    });
+
+    it('invalidates on URL, model or key changes and prunes edited, removed and reset entries', async () => {
+        let stored;
+        const host = {
+            globalGet: vi.fn(async () => stored),
+            globalSet: vi.fn(async (_key, value) => { stored = structuredClone(value); }),
+            globalDelete: vi.fn(async () => { stored = undefined; }),
+        };
+        const store = new LlmCapabilityStore(host);
+        const base = preset();
+        await store.record(base, 'json_object');
+        expect(stored.capabilities.p1.fingerprint).toBe(await presetCapabilityFingerprint(base));
+        expect(await store.formatFor(preset({ apiUrl: 'https://other.example.invalid/v1' }))).toBeNull();
+        expect(await store.formatFor(preset({ model: 'model-b' }))).toBeNull();
+        expect(await store.formatFor(preset({ apiKey: 'sk-other' }))).toBeNull();
+        const second = preset({ id: 'p2', model: 'model-b' });
+        await store.record(second, 'strict');
+        expect(await store.prune([base, preset({ id: 'p2', model: 'model-c' })])).toBe(true);
+        expect(Object.keys(stored.capabilities)).toEqual(['p1']);
+        expect(await store.prune([base])).toBe(false);
+        expect(await store.prune([])).toBe(true);
+        expect(stored.capabilities).toEqual({});
+        await store.record(base, 'plain');
+        await store.clear();
+        expect(host.globalDelete).toHaveBeenCalledWith(CAPABILITIES_KEY);
+        expect(stored).toBeUndefined();
+        expect(await store.formatFor(base)).toBeNull();
     });
 
     it('refuses to record unknown formats', async () => {
         const store = new LlmCapabilityStore({ globalGet: vi.fn(async () => undefined), globalSet: vi.fn() });
-        await expect(store.record('p1', 'xml')).rejects.toMatchObject({ code: 'INVALID_SCHEMA' });
+        await expect(store.record(preset(), 'xml')).rejects.toMatchObject({ code: 'INVALID_SCHEMA' });
     });
 });
 
