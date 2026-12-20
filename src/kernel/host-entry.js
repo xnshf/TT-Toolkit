@@ -32,6 +32,7 @@ export const entryMethods = {
         icon.className = 'fa-solid fa-toolbox extensionsMenuExtensionButton';
         icon.setAttribute('aria-hidden', 'true');
         element.append(icon, document.createTextNode('TT-Toolkit'));
+        // 宿主的扩展菜单在面板内点击后自动收起；showHideExtensionsMenu 只同步魔棒按钮可见性，不用于开关菜单。
         const click = () => onOpen(focusTarget);
         const keydown = event => {
             if (event.key === 'Enter' || event.key === ' ') {

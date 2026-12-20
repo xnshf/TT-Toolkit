@@ -88,7 +88,7 @@ describe('shared world info subscription boundary', () => {
                 code: 'HOST_EVENT_INVALID', context: { field, expected: 'array', actualType },
             }));
             const data = worldInfoContractFailureData(onContractError.mock.calls[0][0]);
-            expect(data).toMatchObject({ field, expected: 'array', actualType, reason: 'world-info-lore-array-invalid', outcome: 'round-skipped', sourceLocation: 'kernel/host.js:validateWorldInfoEntriesPayload' });
+            expect(data).toMatchObject({ field, expected: 'array', actualType, reason: 'world-info-lore-array-invalid', outcome: 'round-skipped', sourceLocation: 'kernel/host-world-info.js:validateWorldInfoEntriesPayload' });
             expect(JSON.stringify(data)).not.toMatch(/private-content|private-body/);
         }
     });

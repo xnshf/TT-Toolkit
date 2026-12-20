@@ -28,7 +28,7 @@ export function worldInfoContractFailureData(error) {
         event: 'WORLDINFO_ENTRIES_LOADED',
         stage: 'host.event-validation',
         reason: field === 'payload' ? 'world-info-payload-type-invalid' : 'world-info-lore-array-invalid',
-        sourceLocation: 'kernel/host.js:validateWorldInfoEntriesPayload',
+        sourceLocation: 'kernel/host-world-info.js:validateWorldInfoEntriesPayload',
         field,
         expected: field === 'payload' ? 'record' : 'array',
         actualType: VALUE_TYPES.has(context.actualType) ? context.actualType : 'unknown',

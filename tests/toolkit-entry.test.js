@@ -95,6 +95,8 @@ describe('verified host wand adapter', () => {
         expect(open).toHaveBeenCalledTimes(3);
         expect(open).toHaveBeenCalledWith(document.getElementById('extensionsMenuButton'));
         expect(bubble).toHaveBeenCalledTimes(3);
+        // 宿主扩展菜单自行在面板内点击后收起；showHideExtensionsMenu 只同步按钮可见性。
+        expect(host.extensionsModule.showHideExtensionsMenu).toHaveBeenCalledTimes(1);
         entry.dispose();
         entry.element.click();
         expect(open).toHaveBeenCalledTimes(3);
