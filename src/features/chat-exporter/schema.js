@@ -6,7 +6,7 @@ const ROLE_KEYS = ['strategy', 'includeRules', 'excludeRules'];
 const RULE_KEYS = ['id', 'enabled', 'start', 'end'];
 const FORMATS = new Set(['markdown', 'text']);
 const ROLE_FILTERS = new Set(['all', 'assistant', 'user']);
-const STRATEGIES = new Set(['none', 'include', 'exclude']);
+const STRATEGIES = new Set(['none', 'include', 'exclude', 'combined']);
 
 function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);

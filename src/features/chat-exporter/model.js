@@ -2,7 +2,7 @@ import { projectConversationSnapshot } from '../../kernel/chat-projection.js';
 import { classifyMessage } from '../../kernel/chat-messages.js';
 import { ToolkitError } from '../../kernel/errors.js';
 import { parseExportSettings } from './schema.js';
-import { excludeWithRules, includeWithRules } from './rules.js';
+import { combineWithRules, excludeWithRules, includeWithRules } from './rules.js';
 
 function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -43,7 +43,9 @@ function excludedInRange(snapshot, model, start, end) {
 }
 
 function enabledRules(roleSettings) {
-    const rules = roleSettings.strategy === 'include' ? roleSettings.includeRules : roleSettings.excludeRules;
+    const rules = roleSettings.strategy === 'combined'
+        ? [...roleSettings.includeRules, ...roleSettings.excludeRules]
+        : roleSettings.strategy === 'include' ? roleSettings.includeRules : roleSettings.excludeRules;
     return rules.filter(rule => rule.enabled);
 }
 
@@ -66,13 +68,13 @@ function transformItem(item, roleSettings) {
             field: `settings.${item.role}.strategy`, absoluteIndex: item.absoluteIndex, conversationIndex: item.conversationIndex,
             sourceLocation: 'chat-exporter/model.js',
         });
-    const result = roleSettings.strategy === 'include'
-        ? includeWithRules(item.text, rules)
-        : excludeWithRules(item.text, rules);
+    const result = roleSettings.strategy === 'combined'
+        ? combineWithRules(item.text, roleSettings.includeRules, roleSettings.excludeRules)
+        : roleSettings.strategy === 'include' ? includeWithRules(item.text, rules) : excludeWithRules(item.text, rules);
     return {
         ...result,
         strategy: roleSettings.strategy,
-        skipReason: roleSettings.strategy === 'include' && result.noMatch
+        skipReason: (roleSettings.strategy === 'include' || (roleSettings.strategy === 'combined' && roleSettings.includeRules.some(rule => rule.enabled))) && result.noMatch
             ? 'include-no-match'
             : result.text.length === 0 ? 'empty' : '',
     };
